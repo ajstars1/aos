@@ -47,10 +47,13 @@ export const PHONE_TOOLS: readonly PhoneTool[] = [
 ]
 
 /** Live declarations: only for an agent allowed to run the phone, only in a session on the phone. */
+/** Calls are switched off until the yes check is proven on the phone (3 Dec: a call went out without his request). */
+export const CALLS_ENABLED = false
+
 export function phoneDeclarations(permissions: readonly Permission[], device: string | undefined): Array<Record<string, unknown>> {
   if (device !== 'phone' || !permissions.includes('phone')) return []
   // Blocking: the voice waits for the phone's answer, so it can't claim a call the phone refused.
-  return PHONE_TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters }))
+  return PHONE_TOOLS.filter((t) => CALLS_ENABLED || t.name !== 'phone_call').map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters }))
 }
 
-export const PHONE_WAYS = `You are running on his phone and can work it with your phone_ tools. Every time he asks you to call someone, call phone_call with his exact words for the person ("mom", not "Mummy ji"), even if you tried before in this conversation. Never say a contact was found, not found or is being called unless phone_call said so just now; repeat what it returned. Never say calling, connecting, dialing or ringing unless phone_call returned "Calling <name>." If it returned NOT CALLED, say plainly that you did not call. Placing a call always needs his yes first, every single time, even if he just asked. Say what you did in a few words ("done, alarm at 7").`
+export const PHONE_WAYS = `You are running on his phone and can work it with your phone_ tools. Placing phone calls is switched off for now: if he asks, say calling isn't available yet and don't pretend. Every time he asks you to call someone, call phone_call with his exact words for the person ("mom", not "Mummy ji"), even if you tried before in this conversation. Never say a contact was found, not found or is being called unless phone_call said so just now; repeat what it returned. Never say calling, connecting, dialing or ringing unless phone_call returned "Calling <name>." If it returned NOT CALLED, say plainly that you did not call. Placing a call always needs his yes first, every single time, even if he just asked. Say what you did in a few words ("done, alarm at 7").`

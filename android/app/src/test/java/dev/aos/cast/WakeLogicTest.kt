@@ -69,4 +69,15 @@ class WakeLogicTest {
     assertTrue(WakeLogic.saidYes(WakeLogic.answerWords("yes", asked)))
     assertFalse(WakeLogic.saidYes(WakeLogic.answerWords("no wait", asked)))
   }
+
+  @Test fun onlyAShortClearYesCounts() {
+    val asked = setOf("mom", "call", "friday")
+    assertTrue(WakeLogic.clearYes("Haan.", asked))
+    assertTrue(WakeLogic.clearYes("yes call her", asked))
+    assertFalse(WakeLogic.clearYes("", asked))
+    assertFalse(WakeLogic.clearYes("Okay Friday, call mom.", asked))
+    assertFalse(WakeLogic.clearYes("play YouTube", asked))
+    assertFalse(WakeLogic.clearYes("no, who told you to call mom", asked))
+    assertFalse(WakeLogic.clearYes("okay so what is happening with the runner today", asked))
+  }
 }

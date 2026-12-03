@@ -125,4 +125,13 @@ object WakeLogic {
         !(lateRequest && it in setOf("ok", "okay"))
     }.joinToString(" ")
   }
+
+  /** A short, clear yes on its own ("haan", "yes, call her"): at most 5 words, a yes word, no no-word, not his request again. */
+  fun clearYes(answer: String, request: Set<String>): Boolean {
+    val w = answer.lowercase().replace(Regex("[^a-z' ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (w.isEmpty() || w.size > 5) return false
+    if (w.any { it in NO }) return false
+    if (w.any { it in request && it != "call" } || w.any { it in NAME_WORDS }) return false
+    return w.any { it in YES }
+  }
 }

@@ -37,6 +37,7 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
   private var anim: ValueAnimator? = null
   private var card: View? = null
   private var shown = false
+  private var accent = Color.rgb(58, 123, 213)
 
   private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, context.resources.displayMetrics)
 
@@ -49,6 +50,7 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
   fun show(agentName: String, color: Long) {
     if (!allowed()) return
     val pal = Aura.palette(color.toInt())
+    accent = color.toInt() or 0xff000000.toInt()
     if (shown) {
       name?.text = agentName
       glow?.palette = pal
@@ -220,32 +222,50 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
 
   private var call: View? = null
 
-  /** "Call Mom?" with big Call / Cancel buttons: his tap is the yes. */
+  /** "Call Mom?" as a second glass pill over the sheet, in the agent's colour: his tap is the yes. */
   fun callCard(who: String, yes: () -> Unit, no: () -> Unit) {
     val root = sheet ?: return
     callCardHide()
-    val pad = dp(12f).toInt()
+    val pad = dp(14f).toInt()
     val box = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       setPadding(pad + pad / 2, pad, pad, pad)
-      background = GradientDrawable().apply { cornerRadius = dp(22f); setColor(Color.argb(235, 14, 15, 20)); setStroke(dp(1f).toInt(), Color.argb(60, 255, 255, 255)) }
-      elevation = dp(12f)
+      background = GradientDrawable().apply {
+        cornerRadius = dp(34f)
+        colors = intArrayOf(Color.argb(190, 10, 11, 16), Color.argb(215, 18, 20, 28))
+        orientation = GradientDrawable.Orientation.TOP_BOTTOM
+        setStroke(dp(1f).toInt(), Color.argb(46, 255, 255, 255))
+      }
+      elevation = dp(10f)
+      alpha = 0f
+      translationY = dp(24f)
     }
-    box.addView(TextView(context).apply { text = "Call $who?"; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f) },
-      LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    texts.addView(TextView(context).apply {
+      text = "CALL"; setTextColor(Color.argb(200, 255, 255, 255)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); letterSpacing = 0.12f
+    })
+    texts.addView(TextView(context).apply { text = who; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f) })
+    box.addView(texts, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
     for (ok in listOf(false, true)) {
       box.addView(TextView(context).apply {
-        text = if (ok) "📞 Call" else "Cancel"
-        setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        setPadding(pad + pad / 2, pad, pad + pad / 2, pad)
-        background = GradientDrawable().apply { cornerRadius = dp(16f); setColor(if (ok) Color.rgb(46, 158, 91) else Color.argb(90, 255, 255, 255)) }
+        text = if (ok) "Call" else "Not now"
+        setTextColor(if (ok) Color.WHITE else Color.argb(190, 255, 255, 255))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setPadding(pad + pad / 3, pad * 2 / 3, pad + pad / 3, pad * 2 / 3)
+        background = GradientDrawable().apply {
+          cornerRadius = dp(22f)
+          if (ok) setColor(Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent)))
+          else setColor(Color.argb(20, 255, 255, 255))
+          setStroke(dp(1f).toInt(), if (ok) accent else Color.argb(46, 255, 255, 255))
+        }
         setOnClickListener { callCardHide(); if (ok) yes() else no() }
-      }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = pad })
+      }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = pad / 2 })
     }
     root.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
-      val side = dp(14f).toInt(); setMargins(side, dp(8f).toInt(), side, 0)
+      val side = dp(14f).toInt(); setMargins(side, dp(10f).toInt(), side, 0)
     })
+    box.animate().alpha(1f).translationY(0f).setDuration(320).setInterpolator(OvershootInterpolator(0.8f)).start()
     call = box
   }
 

@@ -164,6 +164,11 @@ class LiveTalk(
   private val allHeard = StringBuilder()
   private var reported = 0
   val heardMark: Int get() = synchronized(allHeard) { allHeard.length }
+  /** True when this conversation began from typed/debug text, not his voice: no calls from it. */
+  val typed: Boolean get() = ask != null
+  // Where his words stood when each of Friday's turns finished (turn number -> mark).
+  private val turnEnds = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+  fun turnEndMark(turn: Int): Int? = turnEnds[turn]
   fun heardSince(mark: Int): String = synchronized(allHeard) { allHeard.substring(mark.coerceIn(0, allHeard.length)) }
   @Volatile private var checked = false // was the first thing heard really for us?
 
@@ -345,6 +350,7 @@ class LiveTalk(
       if (said.isNotBlank()) {
         checked = true
         turns++
+        turnEnds[turns] = heardMark
         val h = heard.toString().trim()
         val s = said.toString().trim()
         Log.i("aos-live", "turn $turns heard='$h' said='$s'")

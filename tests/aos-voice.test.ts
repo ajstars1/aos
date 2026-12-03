@@ -76,7 +76,8 @@ import { phoneDeclarations } from '../voice/phone'
 
 describe('phone control tools', () => {
   test('only on the phone, only with the phone permission', () => {
-    expect(phoneDeclarations(['chat', 'phone'], 'phone').map((d) => d.name)).toContain('phone_call')
+    expect(phoneDeclarations(['chat', 'phone'], 'phone').map((d) => d.name)).not.toContain('phone_call') // calls off until the yes check is proven
+    expect(phoneDeclarations(['chat', 'phone'], 'phone').map((d) => d.name)).toContain('phone_media')
     expect(phoneDeclarations(['chat', 'phone'], 'pc')).toEqual([])
     expect(phoneDeclarations(['chat'], 'phone')).toEqual([])
   })

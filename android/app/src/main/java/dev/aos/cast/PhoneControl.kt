@@ -22,6 +22,7 @@ import org.json.JSONObject
  * on its own. Nothing here sends a message or pays.
  */
 class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
+
   private data class Pending(val name: String, val number: String, val turn: Int, val at: Long, val mark: Int, val asked: Set<String>)
   private var pending: Pending? = null
 
@@ -31,6 +32,7 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
 
   /** His tap on Call. Dials the contact he was asked about; nothing else. */
   fun tapCall(): String {
+    if (!CALLS_ON) return "Calling is switched off."
     val p = pending ?: return "Nothing to call."
     return dial(p, talk())
   }
@@ -72,20 +74,24 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
 
   private suspend fun call(name: String, confirm: Boolean): String {
     val t = talk() ?: return "No conversation."
+    if (!CALLS_ON) return "NOT CALLED: calling is switched off for now. Tell him plainly."
+    if (t.typed) return "NOT CALLED: calls need his own voice, not typed or test text."
     val p = pending
     if (confirm && p != null) {
       if (SystemClock.elapsedRealtime() - p.at > 90_000) { pending = null; onDone?.invoke(); return "NOT CALLED: that was too long ago. Ask him again." }
       if (t.turnCount <= p.turn) return "NOT CALLED. He has not answered yet. Do not say calling or connecting. Ask \"calling ${p.name}, ok?\" and wait."
-      // His answer: what he said since you found the contact, minus his own request (which can arrive late).
+      // His answer: only his words after the question finished ("calling X, ok?"), waiting up to 3 s for
+      // the transcript. Must be a short, clear yes and nothing else.
+      val qMark = t.turnEndMark(p.turn + 1) ?: return "NOT CALLED. You haven't asked him yet. Ask \"calling ${p.name}, ok?\" and wait."
       var answer = ""
-      for (i in 0 until 12) { // his words lag behind: wait up to 3 s for them
-        answer = WakeLogic.answerWords(t.heardSince(p.mark), p.asked)
+      for (i in 0 until 12) {
+        answer = t.heardSince(qMark).trim()
         if (answer.isNotBlank()) break
         kotlinx.coroutines.delay(250)
       }
       android.util.Log.i("aos-live", "call answer for ${p.name}: '$answer'")
       if (answer.isBlank()) return "NOT CALLED. His answer didn't come through. Do not say calling or connecting. Ask him to say yes again or tap Call on the screen."
-      if (!WakeLogic.saidYes(answer)) { pending = null; onDone?.invoke(); return "NOT CALLED: he said \"$answer\", not a clear yes. Tell him you won't call." }
+      if (!WakeLogic.clearYes(answer, p.asked)) { pending = null; onDone?.invoke(); return "NOT CALLED: he said \"$answer\", not a clear yes. Tell him you won't call." }
       return dial(p, t) + " (his answer: \"$answer\")"
     }
     if (c.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "No contacts permission: tell him to allow contacts for aos cast."
@@ -128,7 +134,9 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
     return named.firstOrNull { it.first.lowercase().startsWith(q) } ?: named.firstOrNull { it.first.lowercase().contains(q) }
   }
 
-  private companion object {
+  companion object {
+    /** Off until the yes check is proven on his phone (3 Dec: a call went out he never asked for). */
+    const val CALLS_ON = false
     val FAMILY = listOf(
       listOf("mom", "mummy", "mum", "mumma", "mama", "maa", "ma", "mother", "ammi"),
       listOf("dad", "papa", "daddy", "father", "pappa", "pitaji", "abbu"),
