@@ -22,12 +22,34 @@ import org.json.JSONObject
  * on its own. Nothing here sends a message or pays.
  */
 class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
-  private data class Pending(val name: String, val number: String, val turn: Int, val at: Long)
+  private data class Pending(val name: String, val number: String, val turn: Int, val at: Long, val mark: Int, val asked: Set<String>)
   private var pending: Pending? = null
+
+  /** Shows "Call X?" with Call / Cancel buttons on the overlay (his tap is a yes too). */
+  var onAsk: ((String) -> Unit)? = null
+  var onDone: (() -> Unit)? = null
+
+  /** His tap on Call. Dials the contact he was asked about; nothing else. */
+  fun tapCall(): String {
+    val p = pending ?: return "Nothing to call."
+    return dial(p, talk())
+  }
+
+  fun tapCancel() { pending = null; onDone?.invoke() }
+
+  private fun dial(p: Pending, t: LiveTalk?): String {
+    if (c.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return "No call permission: tell him to allow calls for aos cast."
+    pending = null
+    onDone?.invoke()
+    android.util.Log.i("aos-live", "dialing ${p.name}")
+    c.startActivity(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", p.number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    t?.stop()
+    return "Calling ${p.name}."
+  }
 
   fun handles(name: String) = name.startsWith("phone_")
 
-  fun run(name: String, a: JSONObject): String = when (name) {
+  suspend fun run(name: String, a: JSONObject): String = when (name) {
     "phone_call" -> call(a.optString("name"), a.optBoolean("confirm"))
     "phone_media" -> media(a.optString("action"))
     "phone_play" -> play(a.optString("query"), a.optString("app", "spotify"))
@@ -48,20 +70,23 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
     return ok
   }
 
-  private fun call(name: String, confirm: Boolean): String {
+  private suspend fun call(name: String, confirm: Boolean): String {
     val t = talk() ?: return "No conversation."
     val p = pending
-    if (confirm && p != null && name.isNotBlank()) {
-      if (SystemClock.elapsedRealtime() - p.at > 60_000) { pending = null; return "That was too long ago. Ask him again." }
-      if (t.turnCount <= p.turn) return "NOT CALLED. He has not answered yet. Do not say you are calling. Ask him \"calling ${p.name}, ok?\", stop talking, and wait for his yes."
-      val answer = t.heardNow()
-      if (answer.isBlank()) return "NOT CALLED. He hasn't answered yet. Say nothing more and wait for him."
-      if (!WakeLogic.saidYes(answer)) { pending = null; return "NOT CALLED: he did not clearly say yes. Tell him you won't call." }
-      if (c.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return "No call permission: tell him to allow calls for aos cast."
-      pending = null
-      c.startActivity(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", p.number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-      t.stop()
-      return "Calling ${p.name}."
+    if (confirm && p != null) {
+      if (SystemClock.elapsedRealtime() - p.at > 90_000) { pending = null; onDone?.invoke(); return "NOT CALLED: that was too long ago. Ask him again." }
+      if (t.turnCount <= p.turn) return "NOT CALLED. He has not answered yet. Do not say calling or connecting. Ask \"calling ${p.name}, ok?\" and wait."
+      // His answer: what he said since you found the contact, minus his own request (which can arrive late).
+      var answer = ""
+      for (i in 0 until 12) { // his words lag behind: wait up to 3 s for them
+        answer = WakeLogic.answerWords(t.heardSince(p.mark), p.asked)
+        if (answer.isNotBlank()) break
+        kotlinx.coroutines.delay(250)
+      }
+      android.util.Log.i("aos-live", "call answer for ${p.name}: '$answer'")
+      if (answer.isBlank()) return "NOT CALLED. His answer didn't come through. Do not say calling or connecting. Ask him to say yes again or tap Call on the screen."
+      if (!WakeLogic.saidYes(answer)) { pending = null; onDone?.invoke(); return "NOT CALLED: he said \"$answer\", not a clear yes. Tell him you won't call." }
+      return dial(p, t) + " (his answer: \"$answer\")"
     }
     if (c.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "No contacts permission: tell him to allow contacts for aos cast."
     // The model sometimes rewrites the name ("Mummy ji" for "mom"): also try his own words.
@@ -69,9 +94,11 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
       .filter { it.length >= 2 && it !in setOf("call", "friday", "please", "to", "ko", "karo", "kar", "do", "phone", "can", "you", "the", "hey", "ok", "okay") }
     val hit = findContact(name) ?: said.firstNotNullOfOrNull { findContact(it) }
       ?: return "NO MATCH: searched the phone's contacts for \"$name\"${if (said.isNotEmpty()) " and for his words \"${said.joinToString(" ")}\"" else ""}; none found. Say exactly that and ask how the contact is saved."
-    pending = Pending(hit.first, hit.second, t.turnCount, SystemClock.elapsedRealtime())
+    val asked = (name.lowercase().split(Regex("[^a-z]+")) + said + listOf("call", "friday")).filter { it.isNotEmpty() }.toSet()
+    pending = Pending(hit.first, hit.second, t.turnCount, SystemClock.elapsedRealtime(), t.heardMark, asked)
     t.holdUntil = System.currentTimeMillis() + 25_000
-    return "NOT CALLED YET. Found ${hit.first}. Ask him exactly \"calling ${hit.first}, ok?\", then stop and wait. Only after he says yes, call phone_call again with confirm true. Never say you are calling before that."
+    onAsk?.invoke(hit.first)
+    return "NOT CALLED YET. Found ${hit.first}. Ask him exactly \"calling ${hit.first}, ok?\", then stop and wait. Only after he says yes, call phone_call again with confirm true. He can also tap Call on the screen. Never say calling or connecting unless phone_call returns \"Calling\"."
   }
 
   /** Best contact for a spoken name: exact, then starts with, then contains. Returns name to number. */

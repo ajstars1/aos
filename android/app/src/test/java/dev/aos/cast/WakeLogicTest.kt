@@ -60,4 +60,13 @@ class WakeLogicTest {
     assertTrue(WakeLogic.addressedTo("Igres check the backups", "keeper"))
     assertFalse(WakeLogic.addressedTo("what is for dinner", "keeper"))
   }
+
+  @Test fun lateRequestIsNotAYes() {
+    val asked = setOf("mom", "call", "friday")
+    assertEquals("", WakeLogic.answerWords("Okay Friday, call mom.", asked))
+    assertFalse(WakeLogic.saidYes(WakeLogic.answerWords("Okay Friday, call mom.", asked)))
+    assertTrue(WakeLogic.saidYes(WakeLogic.answerWords("Okay Friday, call mom. Haan.", asked)))
+    assertTrue(WakeLogic.saidYes(WakeLogic.answerWords("yes", asked)))
+    assertFalse(WakeLogic.saidYes(WakeLogic.answerWords("no wait", asked)))
+  }
 }

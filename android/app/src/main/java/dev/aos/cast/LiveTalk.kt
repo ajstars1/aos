@@ -159,6 +159,12 @@ class LiveTalk(
   /** Don't close for quiet before this (e.g. while he decides on "calling X, ok?"). */
   @Volatile var holdUntil = 0L
   fun heardNow(): String = heard.toString()
+  // Everything he said this conversation, never reset: his words often arrive after the model's reply,
+  // so anything that needs "what he said since X" reads from a mark in here, not from the current turn.
+  private val allHeard = StringBuilder()
+  private var reported = 0
+  val heardMark: Int get() = synchronized(allHeard) { allHeard.length }
+  fun heardSince(mark: Int): String = synchronized(allHeard) { allHeard.substring(mark.coerceIn(0, allHeard.length)) }
   @Volatile private var checked = false // was the first thing heard really for us?
 
   private val track: AudioTrack = AudioTrack.Builder()
@@ -302,6 +308,7 @@ class LiveTalk(
     }
     if (m.heard.isNotEmpty()) {
       heard.append(m.heard)
+      synchronized(allHeard) { allHeard.append(m.heard) }
       if (!checked && ask == null && heard.split(' ').count { it.isNotBlank() } >= 2) {
         checked = true
         if (!WakeLogic.addressedTo(heard.toString(), live.agent.id)) {
@@ -341,7 +348,12 @@ class LiveTalk(
         val h = heard.toString().trim()
         val s = said.toString().trim()
         Log.i("aos-live", "turn $turns heard='$h' said='$s'")
-        main.launch { onTurn(h, s) }
+        // Report the turn a moment later, with his words as they finally came in (they lag the reply).
+        main.launch {
+          delay(1_500)
+          val words = synchronized(allHeard) { allHeard.substring(reported).trim().also { reported = allHeard.length } }
+          onTurn(words.ifBlank { h }, s)
+        }
       }
       heard = StringBuilder()
       said = StringBuilder()

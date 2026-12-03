@@ -218,6 +218,42 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
     card = box
   }
 
+  private var call: View? = null
+
+  /** "Call Mom?" with big Call / Cancel buttons: his tap is the yes. */
+  fun callCard(who: String, yes: () -> Unit, no: () -> Unit) {
+    val root = sheet ?: return
+    callCardHide()
+    val pad = dp(12f).toInt()
+    val box = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(pad + pad / 2, pad, pad, pad)
+      background = GradientDrawable().apply { cornerRadius = dp(22f); setColor(Color.argb(235, 14, 15, 20)); setStroke(dp(1f).toInt(), Color.argb(60, 255, 255, 255)) }
+      elevation = dp(12f)
+    }
+    box.addView(TextView(context).apply { text = "Call $who?"; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f) },
+      LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+    for (ok in listOf(false, true)) {
+      box.addView(TextView(context).apply {
+        text = if (ok) "📞 Call" else "Cancel"
+        setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        setPadding(pad + pad / 2, pad, pad + pad / 2, pad)
+        background = GradientDrawable().apply { cornerRadius = dp(16f); setColor(if (ok) Color.rgb(46, 158, 91) else Color.argb(90, 255, 255, 255)) }
+        setOnClickListener { callCardHide(); if (ok) yes() else no() }
+      }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = pad })
+    }
+    root.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+      val side = dp(14f).toInt(); setMargins(side, dp(8f).toInt(), side, 0)
+    })
+    call = box
+  }
+
+  fun callCardHide() {
+    call?.let { v -> (v.parent as? android.view.ViewGroup)?.removeView(v) }
+    call = null
+  }
+
   fun heard(text: String) {
     if (text.isNotBlank()) heard?.text = "“$text”"
   }
@@ -251,7 +287,7 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
     shown = false
     val g = glow
     val r = sheet
-    glow = null; sheet = null; dots = null; mic = null; card = null; name = null; heard = null; said = null
+    glow = null; sheet = null; dots = null; mic = null; card = null; call = null; name = null; heard = null; said = null
     r?.animate()?.translationY(r.height.toFloat())?.setDuration(320)?.setInterpolator(DecelerateInterpolator())?.start()
     // Fade the glow back into the bezel, then remove both windows.
     anim?.cancel()

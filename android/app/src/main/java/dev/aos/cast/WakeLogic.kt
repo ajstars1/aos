@@ -106,12 +106,23 @@ object WakeLogic {
     return t in OUT
   }
 
-  private val YES = setOf("yes", "yeah", "yep", "yup", "ya", "haan", "han", "ha", "haa", "ok", "okay", "sure", "call", "karo", "kar", "do", "go", "theek", "thik", "right", "correct")
+  private val YES = setOf("yes", "yeah", "yep", "yup", "ya", "haan", "han", "ha", "haa", "ok", "okay", "sure", "theek", "thik", "right", "correct", "ji")
   private val NO = setOf("no", "nope", "nahi", "nahin", "na", "mat", "wait", "ruko", "cancel", "stop", "don't", "dont")
 
   /** A clear spoken yes, with no "no" in it ("haan kar do", "yes call", not "no wait"). */
   fun saidYes(transcript: String): Boolean {
     val w = transcript.lowercase().replace(Regex("[^a-z' ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
     return w.isNotEmpty() && w.none { it in NO } && w.any { it in YES }
+  }
+
+  /** His answer words after a question, without the words of his own earlier request (late transcripts) or fillers. */
+  fun answerWords(transcript: String, request: Set<String>): String {
+    val w = transcript.lowercase().replace(Regex("[^a-z' ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+    // If his late request ("okay Friday, call mom") is in there, its "okay" is not an answer.
+    val lateRequest = w.any { it in request }
+    return w.filter {
+      it !in request && it !in NAME_WORDS && it !in setOf("my", "please", "the", "to", "ko", "mom", "mummy", "hey", "hi") &&
+        !(lateRequest && it in setOf("ok", "okay"))
+    }.joinToString(" ")
   }
 }
