@@ -37,6 +37,8 @@ object Hub {
   var footer by mutableStateOf("")
   var cast by mutableStateOf<CastInfo?>(null)
   var level by mutableFloatStateOf(0f)
+  /** The aos cast screen is in front: conversations show there, not on the overlay. */
+  @Volatile var foreground = false
   /** True while the wake word service runs */
   var alwaysOn by mutableStateOf(false)
 

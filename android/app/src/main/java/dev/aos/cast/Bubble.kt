@@ -48,7 +48,7 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
 
   fun show(agentName: String, color: Long) {
-    if (!allowed()) return
+    if (!allowed() || Hub.foreground) return // the app's own screen shows the conversation
     val pal = Aura.palette(color.toInt())
     accent = color.toInt() or 0xff000000.toInt()
     if (shown) {

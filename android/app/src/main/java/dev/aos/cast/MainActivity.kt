@@ -87,6 +87,9 @@ private val Line = Color(0xFF2A2D33)
 private val Neutral = Color(0xFF8A8A8A)
 
 class MainActivity : ComponentActivity() {
+  override fun onResume() { super.onResume(); Hub.foreground = true }
+  override fun onPause() { Hub.foreground = false; super.onPause() }
+
   private val vm: CastViewModel by viewModels()
 
   private var afterMic: (() -> Unit)? = null
