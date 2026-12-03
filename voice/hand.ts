@@ -1,0 +1,76 @@
+// Friday's direct line to the main aos agent (the Claude Code session in tmux "aos-discord", the one
+// Ayush talks to in Discord). aos_ask types his request into that session, tagged as coming from his
+// voice; aos answers in his Discord DM with a "↩️" line, and aos_said reads those answers back.
+// aos keeps all its own rules: anything that sends, posts, pays, calls or deletes still needs his yes
+// in Discord. Typed or test sessions can never hand anything over.
+
+export const HAND_MARK = '↩️'
+
+export type HandDeps = {
+  /** The aos session's screen right now, or null when the session isn't running. */
+  screen: () => string | null
+  /** Types text into the aos session and presses Enter. */
+  type: (text: string) => Promise<void>
+  /** Recent messages in his DM, newest first. */
+  dm: () => Promise<Array<{ at: number; text: string; bot: boolean }>>
+  dmChannel: string
+  now?: () => number
+}
+
+export const HAND_TOOLS = [
+  {
+    name: 'aos_ask',
+    description:
+      "Hand a job to aos, the main agent on Ayush's PC (the one he talks to in Discord). Use it when he asks for something you can't do yourself: change a setting, fix or build something, check something on the PC, turn phone calls back on, anything bigger than your tools. Pass his request in his own words. Then tell him it's with aos and that you can read him the answer when he asks.",
+    parameters: {
+      type: 'object',
+      properties: { request: { type: 'string', description: 'What he asked for, in his words.' } },
+      required: ['request'],
+    },
+  },
+  {
+    name: 'aos_said',
+    description: "Read what aos answered (in Discord) since you handed it a job. Use when he asks what aos said or whether it's done. Repeat its answer; never make one up.",
+    parameters: { type: 'object', properties: {} },
+  },
+] as const
+
+/** A question or menu on the aos screen: typing there could answer it, so wait. */
+export function waitingOnQuestion(screen: string): boolean {
+  const tail = screen.split('\n').slice(-25).join('\n')
+  return /Do you want to|Esc to cancel|Enter to confirm|❯\s*1\.\s/i.test(tail)
+}
+
+export function handLine(dmChannel: string, request: string): string {
+  const said = request.replace(/\s+/g, ' ').replace(/"/g, "'").trim().slice(0, 500)
+  return `[voice] Ayush, talking to Friday on his phone, asks: "${said}". Treat it as his message in the DM (chat_id ${dmChannel}), with all your usual rules: anything that sends, posts, pays, calls, deletes or turns phone calls back on still needs his yes in Discord first. Answer in that DM with the reply tool, starting with "${HAND_MARK}", in a few plain sentences Friday can read aloud.`
+}
+
+export function aosHand(d: HandDeps) {
+  const now = d.now ?? Date.now
+  let askedAt = 0
+  return {
+    async run(name: string, args: Record<string, unknown>, typed: boolean): Promise<string> {
+      if (name === 'aos_ask') {
+        if (typed) return 'NOT SENT: only his own voice can hand jobs to aos, not typed or test text.'
+        const request = typeof args.request === 'string' ? args.request.trim() : ''
+        if (!request) return 'NOT SENT: no request. Ask him what aos should do.'
+        const screen = d.screen()
+        if (screen === null) return 'NOT SENT: aos is not running on the PC right now. Tell him plainly.'
+        if (waitingOnQuestion(screen)) return 'NOT SENT: aos has a question open on its screen. Tell him to answer it in Discord, then ask you again.'
+        await d.type(handLine(d.dmChannel, request))
+        askedAt = now()
+        return 'Handed to aos. Tell him aos has it and will answer in Discord; you can read the answer when he asks.'
+      }
+      if (name === 'aos_said') {
+        const since = askedAt || now() - 30 * 60_000 // after a bridge restart: the last half hour
+        const msgs = (await d.dm()).filter((m) => m.bot && m.at >= since && m.text.startsWith(HAND_MARK))
+        if (!msgs.length) return 'No answer from aos yet. Tell him it is still working on it.'
+        return `aos answered: ${msgs.reverse().map((m) => m.text.slice(HAND_MARK.length).trim()).join(' ').slice(0, 1200)}`
+      }
+      return 'Unknown tool.'
+    },
+  }
+}
+
+export type AosHand = ReturnType<typeof aosHand>

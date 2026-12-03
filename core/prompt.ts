@@ -9,6 +9,7 @@ const CAN: Readonly<Record<Permission, string>> = {
   chat: 'talk with the owner',
   read_agenda: "read the owner's aos agenda when it is given below",
   add_task: 'suggest a task for the owner to add (adding it is not wired up in this version)',
+  hand_off: 'hand bigger jobs to aos, the main agent on his PC (aos_ask), and read its answer back (aos_said)',
   phone: "run the owner's phone when you are on it (call someone only after he says yes to your 'calling X, ok?', music, alarms, timers, open apps, torch)",
   draft_message: 'suggest the words of a message as a draft for the owner to approve (drafting is not wired up in this version)',
 }

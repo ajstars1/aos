@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'bun:test'
+import { aosHand, waitingOnQuestion } from '../voice/hand'
+
+const make = (screen: string | null, dm: Array<{ at: number; text: string; bot: boolean }> = []) => {
+  const typed: string[] = []
+  let t = 1000
+  const h = aosHand({ dmChannel: '123', screen: () => screen, type: async (x) => { typed.push(x) }, dm: async () => dm, now: () => t })
+  return { h, typed, tick: (n: number) => { t += n } }
+}
+
+describe('aos hand-off', () => {
+  it('types his request into aos with the approval rules', async () => {
+    const { h, typed } = make('> ')
+    expect(await h.run('aos_ask', { request: 'turn calls on' }, false)).toContain('Handed to aos')
+    expect(typed[0]).toContain('"turn calls on"')
+    expect(typed[0]).toContain('needs his yes in Discord')
+  })
+  it('never hands over typed or test text', async () => {
+    const { h, typed } = make('> ')
+    expect(await h.run('aos_ask', { request: 'x' }, true)).toContain('NOT SENT')
+    expect(typed).toEqual([])
+  })
+  it('does not type over an open question or into a stopped session', async () => {
+    expect(waitingOnQuestion('Do you want to proceed?\n❯ 1. Yes')).toBe(true)
+    expect(await make('Do you want to proceed?\n❯ 1. Yes').h.run('aos_ask', { request: 'x' }, false)).toContain('question open')
+    expect(await make(null).h.run('aos_ask', { request: 'x' }, false)).toContain('not running')
+  })
+  it('reads back only marked aos answers after the ask', async () => {
+    const dm = [{ at: 5000, text: '↩️ Calls are back on.', bot: true }, { at: 5000, text: 'hi', bot: true }, { at: 10, text: '↩️ old', bot: true }]
+    const { h } = make('> ', dm)
+    await h.run('aos_ask', { request: 'x' }, false)
+    expect(await h.run('aos_said', {}, false)).toBe('aos answered: Calls are back on.')
+  })
+})

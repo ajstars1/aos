@@ -203,14 +203,14 @@ class Bridge(private val baseUrl: String, private val token: String) {
     }
   }
 
-  suspend fun tool(agent: String, name: String, args: JSONObject, session: String? = null): String = withContext(Dispatchers.IO) {
+  suspend fun tool(agent: String, name: String, args: JSONObject, session: String? = null, typed: Boolean = true): String = withContext(Dispatchers.IO) {
     val c = open("/v1/tool")
     try {
       c.requestMethod = "POST"
       c.doOutput = true
       c.readTimeout = 20_000
       c.setRequestProperty("Content-Type", "application/json")
-      c.outputStream.use { it.write(JSONObject().put("agent", agent).put("name", name).put("args", args).apply { if (session != null) put("session", session) }.toString().toByteArray()) }
+      c.outputStream.use { it.write(JSONObject().put("agent", agent).put("name", name).put("args", args).put("typed", typed).apply { if (session != null) put("session", session) }.toString().toByteArray()) }
       if (c.responseCode !in 200..299) {
         val err = runCatching { JSONObject(c.errorStream.bufferedReader().readText()).optString("error") }.getOrNull()
         throw BridgeException(err ?: "bridge said ${c.responseCode}")

@@ -21,6 +21,7 @@ import { loadCast } from '../core/cast'
 import { type AgendaSource, mcpAgenda } from './agenda'
 import { type AosCall, OWNER_AOS, mcpCaller } from './aos'
 import { discordLog, type VoiceLog } from './discord-log'
+import { type AosHand, aosHand } from './hand'
 import { createApp } from './app'
 import { claudeProvider, geminiProvider, stubProvider } from './providers'
 import { fileSpend } from './spend'
@@ -82,6 +83,32 @@ if (logChannel && /^\d{17,20}$/.test(logChannel)) {
   if (botToken) voiceLog = discordLog(botToken, logChannel)
 }
 
+// Direct line to the main aos agent (tmux aos-discord); its answers come back in the same DM.
+let hand: AosHand | undefined
+if (voiceLog && logChannel) {
+  const botEnv = process.env.AOS_DISCORD_ENV || join(homedir(), '.claude/channels/discord/.env')
+  const botToken = envFile(botEnv).DISCORD_BOT_TOKEN!
+  const tmux = (...a: string[]) => Bun.spawnSync(['tmux', ...a], { stdout: 'pipe', stderr: 'pipe' })
+  hand = aosHand({
+    dmChannel: logChannel,
+    screen: () => {
+      const r = tmux('capture-pane', '-p', '-t', 'aos-discord')
+      return r.exitCode === 0 ? r.stdout.toString() : null
+    },
+    type: async (text) => {
+      tmux('send-keys', '-t', 'aos-discord', '-l', text)
+      await Bun.sleep(300) // a burst ending in Enter reads as a paste
+      tmux('send-keys', '-t', 'aos-discord', 'Enter')
+    },
+    dm: async () => {
+      const r = await fetch(`https://discord.com/api/v10/channels/${logChannel}/messages?limit=30`, { headers: { Authorization: `Bot ${botToken}` } })
+      if (!r.ok) return []
+      const list = (await r.json()) as Array<{ timestamp: string; content: string; author: { bot?: boolean } }>
+      return list.map((m) => ({ at: Date.parse(m.timestamp), text: m.content, bot: Boolean(m.author.bot) }))
+    },
+  })
+}
+
 const first = loadCast(flavorDir, personalDir) // fail at start on a broken flavor
 const app = createApp({
   token: token(),
@@ -93,6 +120,7 @@ const app = createApp({
   aos,
   owner,
   voiceLog,
+  hand,
   memoryFile: join(homedir(), '.local', 'state', 'aos-voice', 'memory.json'),
   timeZone: tz,
   gemini: studioKey ? makeGemini(studioKey) : undefined,

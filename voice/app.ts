@@ -16,6 +16,7 @@ import { PAGE_HTML } from './page'
 import { type Gemini, liveInstruction } from './gemini'
 import { type AosCall, declarations, runTool } from './aos'
 import { PHONE_WAYS, phoneDeclarations } from './phone'
+import { type AosHand, HAND_TOOLS } from './hand'
 import { board, decide, voiceLines } from './board'
 import { dayMemory } from './memory'
 import { noLog, type VoiceLog } from './discord-log'
@@ -40,6 +41,8 @@ export type Deps = {
   voiceLog?: VoiceLog
   /** Where today's conversation memory is kept (0600); none = in memory only */
   memoryFile?: string
+  /** Friday's direct line to the main aos agent */
+  hand?: AosHand
   /** The owner's own aos access for the app's board (adds approval_decide); never handed to a voice */
   owner?: AosCall
 }
@@ -51,7 +54,7 @@ const LiveBody = z.object({ agent: z.string().max(32).optional(), device: Device
 const Session = z.string().regex(/^[a-f0-9]{12}$/)
 const LogBody = z.object({ session: Session, kind: z.enum(['heard', 'said', 'end', 'error', 'tool']), text: z.string().max(1500) })
 const DecideBody = z.object({ id: z.number().int().positive(), decision: z.enum(['approved', 'rejected']) })
-const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}), session: Session.optional() })
+const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}), session: Session.optional(), typed: z.boolean().optional() })
 
 function safeEqual(a: string, b: string): boolean {
   const x = Buffer.from(a)
@@ -175,7 +178,10 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         if (!b.success) return json(400, { error: 'bad_request' })
         const cast = deps.loadCast()
         const agent = cast.agents.find((a) => a.id === b.data.agent) ?? cast.agents.find((a) => a.role !== 'listener')!
-        const out = await runTool(deps.aos, agent.permissions, b.data.name, b.data.args)
+        const hand = deps.hand && agent.permissions.includes('hand_off') && HAND_TOOLS.some((t) => t.name === b.data.name) ? deps.hand : undefined
+        const out = hand
+          ? { ok: true as const, text: await hand.run(b.data.name, b.data.args, b.data.typed !== false /* only a live voice session that says typed:false */) }
+          : await runTool(deps.aos, agent.permissions, b.data.name, b.data.args)
         log(`tool ${agent.id} ${b.data.name} ${out.ok ? 'ok' : out.error}`)
         if (b.data.session) {
           const shown = Object.entries(b.data.args).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ')
@@ -213,7 +219,8 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const earlier = memory.recall(agent.id, at)
         const aosTools = deps.aos ? declarations(agent.permissions) : []
         const phone = phoneDeclarations(agent.permissions, b.data.device)
-        const tools = [...aosTools, ...phone]
+        const handTools = deps.hand && agent.permissions.includes('hand_off') ? [...HAND_TOOLS] : []
+        const tools = [...aosTools, ...handTools, ...phone]
         const instruction = liveInstruction(sys, aosTools.length > 0) + (phone.length ? `\n${PHONE_WAYS}` : '') + (earlier ? `\n\n${earlier}` : '')
         const s = await deps.gemini.liveToken(instruction, agent, at, tools)
         log(`live ${agent.id} ${s.model}`)

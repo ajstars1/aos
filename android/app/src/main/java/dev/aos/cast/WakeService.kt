@@ -367,7 +367,7 @@ class WakeService : Service() {
             log("tool", "$name $args: $out")
             out
           } else {
-            val out = runCatching { Hub.bridge().tool(live.agent.id, name, args, session) }
+            val out = runCatching { Hub.bridge().tool(live.agent.id, name, args, session, ask != null) }
             Log.i("aos-live", "tool $name -> ${out.exceptionOrNull()?.message ?: "ok"}")
             out.getOrThrow()
           }
