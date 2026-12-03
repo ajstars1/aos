@@ -9,6 +9,7 @@
 //   AOS_TZ           default Asia/Kolkata
 //   GEMINI_API_KEY   fast tier uses Gemini Flash; without it, Claude Haiku
 //   AOS_STUB=1       no model calls at all (dry run)
+//   GEMINI_STUDIO_KEY Google AI Studio key: Gemini voices (/v1/speak) and live talk tokens (/v1/live)
 //   AOS_AGENDA_ENV   path to an env file with AOS_MCP_URL and AOS_MCP_TOKEN: agents with
 //                    read_agenda get today's agenda, read-only (only the `agenda` tool is called)
 
@@ -21,6 +22,7 @@ import { type AgendaSource, mcpAgenda } from './agenda'
 import { createApp } from './app'
 import { claudeProvider, geminiProvider, stubProvider } from './providers'
 import { fileSpend } from './spend'
+import { gemini as makeGemini } from './gemini'
 
 const here = dirname(new URL(import.meta.url).pathname)
 const cfg = join(homedir(), '.config', 'aos')
@@ -53,6 +55,7 @@ const flavorDir = resolve(process.env.AOS_FLAVOR_DIR || join(here, '..', 'flavor
 const personalDir = process.env.AOS_PERSONAL_DIR || join(cfg, 'personas')
 const gemini = process.env.GEMINI_API_KEY?.trim()
 const stub = process.env.AOS_STUB === '1'
+const studioKey = process.env.GEMINI_STUDIO_KEY?.trim()
 
 let agenda: AgendaSource | undefined
 if (process.env.AOS_AGENDA_ENV) {
@@ -69,6 +72,7 @@ const app = createApp({
   spend: fileSpend(join(homedir(), '.local', 'state', 'aos-voice', 'spend.json'), tz),
   agenda,
   timeZone: tz,
+  gemini: studioKey ? makeGemini(studioKey) : undefined,
   log: (l) => process.stdout.write(`${new Date().toISOString()} ${l}\n`),
 })
 
@@ -82,6 +86,7 @@ process.stdout.write(
     `flavor ${first.flavor.name}: ${first.agents.map((a) => a.name).join(', ')}`,
     `models: ${stub ? 'stub (no calls)' : gemini ? 'Gemini Flash + Claude' : 'Claude (haiku / sonnet / opus)'}; budget $${first.dailyBudgetUsd}/day`,
     `agenda: ${agenda ? 'read-only from aos' : 'off'}`,
+    `gemini voice + live: ${studioKey ? 'on' : 'off (set GEMINI_STUDIO_KEY)'}`,
     `personal persona files: ${personalDir}`,
     `token: ${join(cfg, 'voice-token')} (or AOS_VOICE_TOKEN)`,
     ...first.warnings.map((w) => `warning: ${w}`),

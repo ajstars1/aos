@@ -1,0 +1,263 @@
+package dev.aos.cast
+
+// A live conversation with Gemini, from the wake word until the owner is done.
+//
+// Ported from Lucius by Shiven Aggarwal (mac/Sources/Lucius/Live.swift and Conversation.swift, at commit 16220b7),
+// under the MIT licence:
+//
+//   Copyright (c) 2026 Shiven Aggarwal
+//   Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+//   associated documentation files (the "Software"), to deal in the Software without restriction,
+//   including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+//   and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+//   subject to the following conditions: The above copyright notice and this permission notice shall be
+//   included in all copies or substantial portions of the Software.
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+//   LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+//   NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+//   WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+//   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Changes for aos: Kotlin + OkHttp + AudioRecord/AudioTrack; the token comes from the aos bridge, which locks the
+// persona, the core rules and the one tool (end_conversation) into it, so the phone never holds a Google key and a
+// voice can talk but never act. The audio from just before the wake word goes first, so "Friday, are you here" is
+// heard as one sentence.
+
+import android.annotation.SuppressLint
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import android.util.Base64
+import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
+import kotlin.math.sqrt
+
+object LiveWire {
+  const val END_TOOL = "end_conversation"
+  const val IN_RATE = 16000
+  const val OUT_RATE = 24000
+
+  fun url(token: String): String =
+    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService." +
+      "BidiGenerateContentConstrained?access_token=" + URLEncoder.encode(token, "UTF-8")
+
+  fun setup(model: String): String =
+    JSONObject().put("setup", JSONObject().put("model", if (model.startsWith("models/")) model else "models/$model")).toString()
+
+  fun audio(pcm: ByteArray, n: Int = pcm.size): String =
+    JSONObject().put(
+      "realtimeInput",
+      JSONObject().put("audio", JSONObject().put("data", Base64.encodeToString(pcm, 0, n, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=$IN_RATE")),
+    ).toString()
+
+  fun toolResponse(id: String, name: String): String =
+    JSONObject().put(
+      "toolResponse",
+      JSONObject().put("functionResponses", JSONArray().put(JSONObject().put("id", id).put("name", name).put("response", JSONObject().put("output", "ok")))),
+    ).toString()
+
+  /** What one server message carries; every part, since one message can hold several. */
+  data class In(
+    val ready: Boolean = false,
+    val audio: List<String> = emptyList(),
+    val heard: String = "",
+    val said: String = "",
+    val interrupted: Boolean = false,
+    val turnComplete: Boolean = false,
+    val calls: List<Pair<String, String>> = emptyList(),
+    val goAway: Boolean = false,
+  )
+
+  fun parse(text: String): In {
+    val m = try { JSONObject(text) } catch (_: Exception) { return In() }
+    val c = m.optJSONObject("serverContent")
+    val parts = c?.optJSONObject("modelTurn")?.optJSONArray("parts")
+    val audio = buildList {
+      if (parts != null) for (i in 0 until parts.length()) parts.optJSONObject(i)?.optJSONObject("inlineData")?.optString("data")?.takeIf { it.isNotEmpty() }?.let(::add)
+    }
+    val fns = m.optJSONObject("toolCall")?.optJSONArray("functionCalls")
+    val calls = buildList {
+      if (fns != null) for (i in 0 until fns.length()) fns.optJSONObject(i)?.let { add(it.optString("id") to it.optString("name")) }
+    }
+    return In(
+      ready = m.has("setupComplete"),
+      audio = audio,
+      heard = c?.optJSONObject("inputTranscription")?.optString("text").orEmpty(),
+      said = c?.optJSONObject("outputTranscription")?.optString("text").orEmpty(),
+      interrupted = c?.optBoolean("interrupted") == true,
+      turnComplete = c?.optBoolean("turnComplete") == true,
+      calls = calls,
+      goAway = m.has("goAway"),
+    )
+  }
+}
+
+/**
+ * One conversation. [run] returns when it ends: end_conversation, [quietMs] of nobody talking, the socket closing,
+ * or the coroutine being cancelled. Callbacks come on the main thread.
+ */
+class LiveTalk(
+  private val live: LiveToken,
+  private val prefix: List<ShortArray>,
+  private val onHeard: (String) -> Unit,
+  private val onSaid: (String) -> Unit,
+  private val onSpeaking: (Boolean) -> Unit,
+  private val onLevel: (Float) -> Unit,
+  private val quietMs: Long = 9_000,
+) {
+  private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(20, TimeUnit.SECONDS).build()
+  private val done = CompletableDeferred<String>()
+  private val waiting = ArrayList<String>()
+  @Volatile private var ready = false
+  @Volatile private var lastActive = System.currentTimeMillis()
+  @Volatile private var playingUntil = 0L
+  @Volatile private var ending = false
+  private var ws: WebSocket? = null
+  private var heard = StringBuilder()
+  private var said = StringBuilder()
+
+  private val track: AudioTrack = AudioTrack.Builder()
+    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+    .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(LiveWire.OUT_RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+    .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(LiveWire.OUT_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), LiveWire.OUT_RATE))
+    .setTransferMode(AudioTrack.MODE_STREAM)
+    .build()
+
+  private fun send(text: String) {
+    synchronized(waiting) {
+      if (!ready) { waiting.add(text); return }
+    }
+    ws?.send(text)
+  }
+
+  private fun pcmBytes(s: ShortArray, n: Int = s.size): ByteArray {
+    val b = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
+    for (i in 0 until n) b.putShort(s[i])
+    return b.array()
+  }
+
+  @SuppressLint("MissingPermission") // the wake service checked RECORD_AUDIO
+  suspend fun run(scope: CoroutineScope): String {
+    val main = CoroutineScope(Dispatchers.Main)
+    ws = http.newWebSocket(Request.Builder().url(LiveWire.url(live.token)).build(), object : WebSocketListener() {
+      override fun onMessage(webSocket: WebSocket, text: String) = handle(text, main)
+      override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = handle(bytes.utf8(), main)
+      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        done.complete(if (code == 1000) "closed" else "Gemini closed: $reason")
+      }
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        done.complete("Gemini Live failed: ${t.message ?: response?.message ?: "no answer"}")
+      }
+    })
+    ws?.send(LiveWire.setup(live.model))
+    // What was said with the wake word goes first.
+    for (c in prefix) send(LiveWire.audio(pcmBytes(c)))
+
+    track.play()
+    val min = AudioRecord.getMinBufferSize(LiveWire.IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+    // VOICE_COMMUNICATION turns on the phone's echo cancelling, so Gemini doesn't hear itself.
+    val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, LiveWire.IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, LiveWire.IN_RATE))
+    val aec = if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(mic.audioSessionId)?.apply { enabled = true } else null
+    val ns = if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(mic.audioSessionId)?.apply { enabled = true } else null
+    val pump: Job = scope.launch(Dispatchers.IO) {
+      mic.startRecording()
+      val buf = ShortArray(LiveWire.IN_RATE / 20) // 50 ms
+      while (isActive && !done.isCompleted) {
+        val n = mic.read(buf, 0, buf.size)
+        if (n <= 0) continue
+        var sum = 0.0
+        for (i in 0 until n) sum += (buf[i] / 32768.0) * (buf[i] / 32768.0)
+        val rms = sqrt(sum / n).toFloat()
+        withContext(Dispatchers.Main) { onLevel(minOf(1f, rms * 12f)) }
+        // While Gemini talks, only clearly louder speech goes up (to cut in); echo stays home.
+        val talking = System.currentTimeMillis() < playingUntil
+        send(LiveWire.audio(pcmBytes(if (talking && rms < 0.06f) ShortArray(n) else buf, n)))
+        val quiet = System.currentTimeMillis() - lastActive
+        if (!talking && quiet > quietMs) done.complete("quiet")
+      }
+    }
+    val why = try { done.await() } finally {
+      pump.cancel()
+      // Let a goodbye finish playing.
+      while (System.currentTimeMillis() < playingUntil) delay(100)
+      runCatching { mic.stop() }
+      mic.release()
+      aec?.release()
+      ns?.release()
+      runCatching { track.stop() }
+      track.release()
+      ws?.close(1000, null)
+      http.dispatcher.executorService.shutdown()
+      withContext(Dispatchers.Main) { onSpeaking(false); onLevel(0f) }
+    }
+    Log.i("aos-live", "ended: $why heard='$heard' said='$said'")
+    return why
+  }
+
+  private fun handle(text: String, main: CoroutineScope) {
+    val m = LiveWire.parse(text)
+    if (m.ready) {
+      val queued = synchronized(waiting) { ready = true; waiting.toList().also { waiting.clear() } }
+      for (q in queued) ws?.send(q)
+    }
+    if (m.audio.isNotEmpty() || m.heard.isNotEmpty() || m.said.isNotEmpty() || m.calls.isNotEmpty()) lastActive = System.currentTimeMillis()
+    if (m.interrupted) {
+      track.pause(); track.flush(); track.play()
+      playingUntil = 0
+      main.launch { onSpeaking(false) }
+    }
+    for (b64 in m.audio) {
+      val pcm = Base64.decode(b64, Base64.DEFAULT)
+      track.write(pcm, 0, pcm.size) // blocks only while the buffer is full; we're on OkHttp's reader thread
+      val ms = pcm.size / 2 * 1000L / LiveWire.OUT_RATE
+      playingUntil = maxOf(playingUntil, System.currentTimeMillis()) + ms
+      main.launch { onSpeaking(true) }
+    }
+    if (m.heard.isNotEmpty()) {
+      heard.append(m.heard)
+      val h = heard.toString().trim()
+      main.launch { onHeard(h) }
+    }
+    if (m.said.isNotEmpty()) {
+      said.append(m.said)
+      val s = said.toString().trim()
+      main.launch { onSaid(s) }
+    }
+    if (m.turnComplete) {
+      heard = StringBuilder()
+      said = StringBuilder()
+      if (ending) done.complete("ended")
+    }
+    for ((id, name) in m.calls) {
+      ws?.send(LiveWire.toolResponse(id, name))
+      if (name == LiveWire.END_TOOL) {
+        ending = true
+        // If no goodbye turn follows, close shortly.
+        main.launch { delay(2_500); done.complete("ended") }
+      }
+    }
+    if (m.goAway) done.complete("Gemini asked to reconnect")
+  }
+}

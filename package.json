@@ -11,6 +11,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@google/genai": "^2.32.0",
     "@modelcontextprotocol/server": "^2.4.0",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.118.0",

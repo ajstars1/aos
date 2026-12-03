@@ -42,6 +42,9 @@ sealed interface TurnEvent {
 
 class BridgeException(message: String) : IOException(message)
 
+/** A one-use Gemini Live token from the bridge; the persona and core rules are locked into it. */
+data class LiveToken(val token: String, val model: String, val agent: Agent)
+
 /** Parsing lives apart from the network so unit tests can run it on the JVM. */
 object Wire {
   fun color(hex: String): Long =
@@ -134,6 +137,23 @@ class Bridge(private val baseUrl: String, private val token: String) {
           withContext(Dispatchers.Main) { onEvent(e) }
         }
       }
+    } finally {
+      c.disconnect()
+    }
+  }
+
+  /** A Gemini Live token, or null when the bridge has no Gemini key (then the phone uses the old path). */
+  suspend fun live(agent: String? = null): LiveToken? = withContext(Dispatchers.IO) {
+    val c = open("/v1/live")
+    try {
+      c.requestMethod = "POST"
+      c.doOutput = true
+      c.setRequestProperty("Content-Type", "application/json")
+      c.outputStream.use { it.write((if (agent == null) JSONObject() else JSONObject().put("agent", agent)).toString().toByteArray()) }
+      if (c.responseCode == 503) return@withContext null
+      check(c)
+      val o = JSONObject(c.inputStream.bufferedReader().readText())
+      LiveToken(o.getString("token"), o.getString("model"), Wire.agent(o.getJSONObject("agent")))
     } finally {
       c.disconnect()
     }

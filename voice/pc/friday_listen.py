@@ -156,6 +156,35 @@ def record_until_silence(mic: Mic, noise: Noise, start: list[bytes], wait_s: flo
 
 
 class Voice:
+    gemini_ok = True  # flips off for 10 min after a 503 (no key) so we don't ask every turn
+    gemini_retry = 0.0
+
+    def _gemini(self, text: str, agent: str | None) -> bool:
+        """The agent's Gemini voice through the bridge (/v1/speak). False: use piper."""
+        if not self.gemini_ok and time.time() < self.gemini_retry:
+            return False
+        try:
+            token = os.environ.get("AOS_VOICE_TOKEN") or TOKEN_FILE.read_text().strip()
+            req = urllib.request.Request(
+                f"{BRIDGE}/v1/speak", data=json.dumps({"text": text, "agent": agent}).encode(),
+                headers={"authorization": f"Bearer {token}", "content-type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as res:
+                wav = res.read()
+        except Exception as e:  # noqa: BLE001 - any failure falls back to piper
+            self.gemini_ok, self.gemini_retry = False, time.time() + 600
+            log(f"gemini voice off for now: {e}")
+            return False
+        self.gemini_ok = True
+        fd, path = tempfile.mkstemp(prefix="aos-gem-", suffix=".wav")
+        with os.fdopen(fd, "wb") as f:
+            f.write(wav)
+        try:
+            self.play(path)
+        finally:
+            os.unlink(path)
+        return True
+
     def __init__(self) -> None:
         self.chime_wav = self._tone([880, 1320], 0.09)
         self.done_wav = self._tone([660], 0.07)
@@ -181,8 +210,10 @@ class Voice:
             return
         subprocess.run(["pw-play", path], stderr=subprocess.DEVNULL, check=False)
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, agent: str | None = None) -> None:
         if os.environ.get("AOS_MUTE") == "1":
+            return
+        if self._gemini(text, agent):
             return
         if not PIPER.exists() or not PIPER_VOICE.exists():
             subprocess.run(["spd-say", "-w", text], check=False)
@@ -204,14 +235,14 @@ def notify(title: str, body: str, replace_id: str = "aos-friday") -> None:
                     title, body[:400]], check=False, stderr=subprocess.DEVNULL)
 
 
-def ask_bridge(text: str) -> tuple[str, str]:
-    """Returns (agent name, reply). Raises on failure."""
+def ask_bridge(text: str) -> tuple[str, str, str]:
+    """Returns (agent name, reply, agent id). Raises on failure."""
     token = os.environ.get("AOS_VOICE_TOKEN") or TOKEN_FILE.read_text().strip()
     req = urllib.request.Request(
         f"{BRIDGE}/v1/turn", data=json.dumps({"text": text}).encode(),
         headers={"authorization": f"Bearer {token}", "content-type": "application/json"}, method="POST",
     )
-    name, reply = "aos", ""
+    name, reply, agent_id = "aos", "", "operator"
     with urllib.request.urlopen(req, timeout=100) as res:
         for line in res:
             if not line.strip():
@@ -219,12 +250,13 @@ def ask_bridge(text: str) -> tuple[str, str]:
             m = json.loads(line)
             if m.get("type") == "route":
                 name = m["agent"]["name"]
+                agent_id = m["agent"]["id"]
                 notify(f"{name} is thinking", m.get("heard", ""))
             elif m.get("type") == "reply":
                 reply = m["text"]
             elif m.get("type") == "error":
                 raise RuntimeError(m.get("message", "error"))
-    return name, reply
+    return name, reply, agent_id
 
 
 def to_float(pcm: bytes) -> np.ndarray:
@@ -288,7 +320,7 @@ def main() -> None:
             voice.play(voice.chime_wav)
         log(f"command: {command!r}")
         try:
-            name, reply = ask_bridge(f"{title}, {command}")
+            name, reply, agent_id = ask_bridge(f"{title}, {command}")
         except Exception as e:  # noqa: BLE001 - any failure is spoken, the loop keeps going
             log(f"bridge error: {e}")
             notify(title, f"Can't reach the bridge: {e}")
@@ -297,7 +329,7 @@ def main() -> None:
             continue
         notify(name, reply)
         log(f"{name}: {reply!r}")
-        voice.say(reply)
+        voice.say(reply, agent_id)
         mic.flush()  # don't hear ourselves
         spotter.Reset()
 

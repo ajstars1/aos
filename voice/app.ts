@@ -13,6 +13,7 @@ import type { AgendaSource } from './agenda'
 import type { Provider } from './providers'
 import type { SpendBook } from './spend'
 import { PAGE_HTML } from './page'
+import { type Gemini, liveInstruction } from './gemini'
 
 export type Deps = {
   token: string
@@ -26,9 +27,13 @@ export type Deps = {
   /** Turns per minute, all callers together */
   rateLimit?: number
   log?: (line: string) => void
+  /** Gemini voice and live talk, when GEMINI_STUDIO_KEY is set */
+  gemini?: Gemini
 }
 
 const TurnBody = z.object({ text: z.string().trim().min(1).max(1000) })
+const SpeakBody = z.object({ text: z.string().trim().min(1).max(1500), agent: z.string().max(32).optional() })
+const LiveBody = z.object({ agent: z.string().max(32).optional() })
 
 function safeEqual(a: string, b: string): boolean {
   const x = Buffer.from(a)
@@ -74,15 +79,53 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
           maker: cast.flavor.maker,
           agents: cast.agents.filter((a) => a.role !== 'listener').map(publicAgent),
           warnings: cast.warnings,
+          gemini: Boolean(deps.gemini),
           budget: { dailyUsd: cast.dailyBudgetUsd, spentTodayUsd: deps.spend.today(now()) },
         })
       }
 
-      if (req.method === 'POST' && url.pathname === '/v1/turn') {
+      const limited = () => {
         const t = Date.now()
         while (hits.length && t - hits[0]! > 60_000) hits.shift()
-        if (hits.length >= limit) return json(429, { error: 'rate_limited', message: `at most ${limit} turns a minute` })
+        if (hits.length >= limit) return true
         hits.push(t)
+        return false
+      }
+
+      if (req.method === 'POST' && (url.pathname === '/v1/speak' || url.pathname === '/v1/live')) {
+        if (!deps.gemini) return json(503, { error: 'no_gemini', message: 'Gemini voice is off: set GEMINI_STUDIO_KEY in ~/.config/aos/cast.env' })
+        if (limited()) return json(429, { error: 'rate_limited', message: `at most ${limit} calls a minute` })
+        let raw: unknown
+        try {
+          raw = await req.json()
+        } catch {
+          return json(400, { error: 'bad_json' })
+        }
+        const cast = deps.loadCast()
+        const pickAgent = (id?: string) => cast.agents.find((a) => a.id === id) ?? cast.agents.find((a) => a.role !== 'listener')!
+        if (url.pathname === '/v1/speak') {
+          const b = SpeakBody.safeParse(raw)
+          if (!b.success) return json(400, { error: 'bad_request', message: 'text must be 1 to 1500 characters' })
+          const wav = await deps.gemini.speak(b.data.text, pickAgent(b.data.agent))
+          if (!wav) return json(400, { error: 'nothing_to_say' })
+          return new Response(new Blob([new Uint8Array(wav)]), { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } })
+        }
+        const b = LiveBody.safeParse(raw)
+        if (!b.success) return json(400, { error: 'bad_request' })
+        const agent = pickAgent(b.data.agent)
+        const at = now()
+        const sys = systemPrompt(agent, {
+          cast: cast.agents,
+          agenda: agent.permissions.includes('read_agenda') && deps.agenda ? await deps.agenda() : undefined,
+          nowLine: `The conversation began: ${new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: deps.timeZone }).format(at)}.`,
+        })
+        const s = await deps.gemini.liveToken(liveInstruction(sys), agent, at)
+        log(`live ${agent.id} ${s.model}`)
+        return json(200, { ...s, agent: publicAgent(agent) })
+      }
+
+      if (req.method === 'POST' && url.pathname === '/v1/turn') {
+        if (limited()) return json(429, { error: 'rate_limited', message: `at most ${limit} turns a minute` })
 
         let raw: unknown
         try {

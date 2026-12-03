@@ -21,6 +21,8 @@ import android.os.IBinder
 import android.provider.Settings
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -37,8 +39,8 @@ import kotlin.coroutines.resume
 /**
  * Always listening for the wake word while it runs, from the home screen and with the screen
  * off. A foreground service with a microphone type: Android shows a notification and the mic
- * indicator the whole time. All audio stays on the phone (Vosk); only the command's words go
- * to the bridge.
+ * indicator the whole time. Waiting for the name stays on the phone (Vosk); after it, the sentence
+ * goes to Gemini Live (token from the bridge), or to the phone's recognizer and the bridge without a key.
  */
 class WakeService : Service() {
   companion object {
@@ -167,109 +169,106 @@ class WakeService : Service() {
       return
     }
     withContext(Dispatchers.Main) { if (Hub.phase != Phase.Setup) Hub.idle("Say \"Friday\" or tap") }
+    // Vosk only listens for the name (a tiny grammar, all on the phone). Understanding is Gemini's job.
     val spotter = Recognizer(m, RATE.toFloat(), WakeLogic.grammar(WAKE))
-    val full = Recognizer(m, RATE.toFloat())
     val buf = ShortArray(RATE / 10)
     val ring = ArrayDeque<ShortArray>()
     try {
       while (scope.isActive) {
-        // Mic on until something is for us.
         val mic = openMic()
         mic.startRecording()
         spotter.reset()
-        full.reset()
         ring.clear()
-        var candidate = false
-        var fullSoFar = ""
-        var command: String? = null
-        while (scope.isActive && command == null) {
+        var heardSince = -1 // chunks since the name showed up in a partial; -1 = not yet
+        var token: Deferred<LiveToken?>? = null
+        var call: List<ShortArray>? = null
+        while (scope.isActive && call == null) {
           if (forceCommand) {
             forceCommand = false
-            command = ""
+            call = emptyList()
             break
           }
           val n = mic.read(buf, 0, buf.size)
           if (n <= 0) continue
           val chunk = buf.copyOf(n)
-          if (!candidate) {
-            ring.addLast(chunk)
-            if (ring.size > 15) ring.removeFirst()
-          }
+          ring.addLast(chunk)
+          if (heardSince < 0 && ring.size > 20) ring.removeFirst() // 2 s before the name
           val final = spotter.acceptWaveForm(chunk, n)
-          if (candidate && full.acceptWaveForm(chunk, n)) fullSoFar += " " + WakeLogic.text(full.result)
           if (!final) {
-            val partial = WakeLogic.text(spotter.partialResult, "partial")
-            if (!candidate && partial.split(' ').contains(WAKE)) {
-              // Feed the full recognizer the last 1.5 s too, so the start of the sentence is kept.
-              candidate = true
-              full.reset()
-              fullSoFar = ""
-              for (c in ring) if (full.acceptWaveForm(c, c.size)) fullSoFar += " " + WakeLogic.text(full.result)
-              ring.clear()
+            if (heardSince < 0 && WakeLogic.text(spotter.partialResult, "partial").split(' ').contains(WAKE)) {
+              heardSince = 0
+              token = scope.async(Dispatchers.IO) { liveToken() } // in parallel with the rest of the sentence
+            } else if (heardSince >= 0 && ++heardSince > 60) {
+              call = ring.toList() // 6 s and still talking: go anyway
             }
             continue
           }
           val spotted = WakeLogic.text(spotter.result)
           val words = WakeLogic.wakeWords(spotted, WAKE)
-          if (!candidate) {
-            if (words == null) continue
-            // A short "Friday" can finish before any partial showed it: use the ring buffer.
-            full.reset()
-            fullSoFar = ""
-            for (c in ring) if (full.acceptWaveForm(c, c.size)) fullSoFar += " " + WakeLogic.text(full.result)
-          }
-          candidate = false
-          ring.clear()
-          if (words == null) { // "[unk] friday": Friday was mid-sentence, not a call
-            full.reset()
+          Log.i("aos-wake", "spotter='$spotted' words=$words")
+          if (words == null) { // no name, or "[unk] friday": mentioned mid-sentence, not a call
+            heardSince = -1
+            token?.cancel()
+            token = null
+            while (ring.size > 20) ring.removeFirst()
             continue
           }
-          // The spotter can end its utterance right after "Friday". Keep listening with the
-          // full recognizer until IT hears the sentence end (or 8 s), so "...are you here" is kept.
-          var heard = ""
-          for (i in 0 until 80) {
-            val m = mic.read(buf, 0, buf.size)
-            if (m <= 0) continue
-            if (full.acceptWaveForm(buf, m)) {
-              heard = WakeLogic.text(full.result)
-              break
-            }
-          }
-          if (heard.isBlank()) heard = WakeLogic.text(full.finalResult)
-          heard = (fullSoFar + " " + heard).trim()
-          fullSoFar = ""
-          full.reset()
-          Log.i("aos-wake", "spotter='$spotted' full='$heard' words=$words")
-          command = WakeLogic.command(heard, words)
+          call = ring.toList()
         }
         mic.stop()
         mic.release()
-        if (command != null) handle(command)
+        if (call != null) handle(call, token)
       }
     } finally {
       spotter.close()
-      full.close()
     }
   }
 
-  /** A call came in. command may be empty ("Friday" alone): then listen for it. */
-  private suspend fun handle(command: String) {
+  private suspend fun liveToken(): LiveToken? =
+    try { Hub.bridge().live() } catch (e: Exception) { Log.w("aos-wake", "no live token: ${e.message}"); null }
+
+  /** A call came in, with the audio of what was said. Gemini Live when the bridge has a key, else the old way. */
+  private suspend fun handle(audio: List<ShortArray>, pending: Deferred<LiveToken?>?) {
     withContext(Dispatchers.Main) {
-      tones.startTone(ToneGenerator.TONE_PROP_ACK, 150)
+      tones.startTone(ToneGenerator.TONE_PROP_ACK, 120)
       showScreen()
+      Hub.clearTurn()
+      Hub.phase = Phase.Thinking
+      Hub.status = "Connecting"
     }
-    var text = command
-    if (text.isBlank()) {
-      delay(250)
-      text = withContext(Dispatchers.Main) { listenOnce() }.orEmpty()
-      if (text.isBlank()) {
-        withContext(Dispatchers.Main) { Hub.idle("Didn't catch that. Say \"Friday\" or tap") }
-        return
+    val live = pending?.await() ?: liveToken()
+    if (live != null) {
+      withContext(Dispatchers.Main) {
+        Hub.agent = live.agent
+        Hub.tierLine = "live · ${live.model}"
+        Hub.phase = Phase.Listening
+        Hub.status = "${live.agent.name} is listening"
       }
+      val why = LiveTalk(
+        live, audio,
+        onHeard = { Hub.heard = it },
+        onSaid = { Hub.reply = it },
+        onSpeaking = { on ->
+          Hub.phase = if (on) Phase.Speaking else Phase.Listening
+          Hub.status = if (on) "${live.agent.name} is speaking" else "${live.agent.name} is listening"
+        },
+        onLevel = { Hub.level = it },
+      ).run(scope)
+      if (Hub.reply.isNotBlank()) updateNote("${live.agent.name}: ${Hub.reply}")
+      withContext(Dispatchers.Main) {
+        Hub.idle(if (why == "quiet" || why == "ended" || why == "closed") "Say \"Friday\" or tap" else why)
+      }
+      return
+    }
+    // No Gemini key on the bridge: the phone's own recognizer for the words, then the bridge.
+    delay(200)
+    val text = withContext(Dispatchers.Main) { listenOnce() }.orEmpty()
+    if (text.isBlank()) {
+      withContext(Dispatchers.Main) { Hub.idle("Didn't catch that. Say \"Friday\" or tap") }
+      return
     }
     val reply = withContext(Dispatchers.Main) { Hub.turn(text) }
     if (reply != null) updateNote("${Hub.agent?.name ?: "Friday"}: $reply")
-    // Don't listen to ourselves.
     while (scope.isActive && withContext(Dispatchers.Main) { Hub.speaking() }) delay(150)
     withContext(Dispatchers.Main) { if (Hub.phase == Phase.Idle) Hub.status = "Say \"Friday\" or tap" }
   }

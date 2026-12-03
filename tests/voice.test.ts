@@ -130,3 +130,41 @@ describe('parsers', () => {
     expect(parseMcpReply('event: x\ndata: nope')).toBeUndefined()
   })
 })
+
+describe('gemini voice and live', () => {
+  const fakeGemini = {
+    speak: async (text: string) => new Uint8Array([82, 73, 70, 70, text.length]),
+    liveToken: async (instruction: string) => ({ token: `auth_tokens/${instruction.length}`, model: 'live-x', expires: 'soon' }),
+  }
+  const post = (a: ReturnType<typeof app>, path: string, body: unknown) =>
+    a(new Request(`http://x${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(body) }))
+
+  test('off without a key: 503 with how to turn it on', async () => {
+    const r = await post(app(), '/v1/speak', { text: 'hi' })
+    expect(r.status).toBe(503)
+    expect(((await r.json()) as { message: string }).message).toMatch(/GEMINI_STUDIO_KEY/)
+  })
+
+  test('speak returns wav audio', async () => {
+    const r = await post(app({ gemini: fakeGemini }), '/v1/speak', { text: 'Yes, I am here', agent: 'buddy' })
+    expect(r.headers.get('content-type')).toBe('audio/wav')
+    expect(new Uint8Array(await r.arrayBuffer())[0]).toBe(82)
+  })
+
+  test('live token carries the persona and core rules, never tools that act', async () => {
+    let seen = ''
+    const g = { ...fakeGemini, liveToken: async (i: string) => ((seen = i), { token: 't', model: 'm', expires: 'e' }) }
+    const r = await post(app({ gemini: g }), '/v1/live', {})
+    const j = (await r.json()) as { token: string; agent: { name: string } }
+    expect(j.agent.name).toBe('Vik')
+    expect(seen).toContain('You are Vik.')
+    expect(seen).toContain('You cannot send, post, pay, delete or approve anything')
+    expect(seen).toContain('end_conversation')
+  })
+
+  test('live config from the port: audio out, only the end tool', async () => {
+    const { liveConfig } = await import('../voice/gemini')
+    const c = liveConfig('x', 'Kore', 'Friday') as { tools: Array<{ functionDeclarations: Array<{ name: string }> }> }
+    expect(c.tools[0]!.functionDeclarations.map((f) => f.name)).toEqual(['end_conversation'])
+  })
+})

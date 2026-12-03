@@ -61,3 +61,12 @@ Build the APK: `cd android && JAVA_HOME=<JDK 17> ./gradlew assembleDebug` (needs
   `cp -r ~/.local/share/aos-cast/models/vosk-model-small-en-in-0.4 android/app/src/main/assets/vosk-en-in`
   then write `assets/vosk-en-in.files` (one path per line), as it is not in git.
 - The name "Friday" is a personal persona file (`~/.config/aos/personas/operator.persona.md`), not the flavor.
+
+## Gemini voice and live talk (ported from Lucius)
+
+Put `GEMINI_STUDIO_KEY=...` (an AI Studio key) in `~/.config/aos/cast.env` and restart `aos-cast-bridge`. Then:
+
+- `POST /v1/speak {text, agent?}` returns a WAV in the agent's Gemini voice (Kore, Puck, Leda by role). The PC listener uses it and falls back to piper.
+- `POST /v1/live {agent?}` mints a one-use Gemini Live token with the persona, the core rules and only the `end_conversation` tool locked in. The phone opens the Live socket straight to Google with it, so the key never leaves the PC and a voice can talk but never act.
+
+Without the key both answer 503 and everything works as before. `voice/gemini.ts` and `android/.../LiveTalk.kt` are ported from Lucius by Shiven Aggarwal (MIT; the notice is in each file).
