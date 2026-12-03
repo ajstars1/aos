@@ -187,7 +187,7 @@ describe('system prompt', () => {
     expect(p.startsWith('You are Vik.')).toBe(true)
     expect(p).toContain('<agenda>')
     expect(p.lastIndexOf('Core rules')).toBeGreaterThan(p.indexOf('House rules'))
-    expect(p).toContain('You cannot send, post, pay, delete or approve anything')
+    expect(p).toContain('You yourself cannot send, post, pay, delete or approve anything')
     const q = systemPrompt(ira!, { cast: cast.agents, agenda: '#7 call Sam', nowLine: 'Now: Thu.' })
     expect(q).not.toContain('<agenda>')
     expect(q).toContain('Kabir')

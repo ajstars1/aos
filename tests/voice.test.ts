@@ -158,7 +158,7 @@ describe('gemini voice and live', () => {
     const j = (await r.json()) as { token: string; agent: { name: string } }
     expect(j.agent.name).toBe('Vik')
     expect(seen).toContain('You are Vik.')
-    expect(seen).toContain('You cannot send, post, pay, delete or approve anything')
+    expect(seen).toContain('You yourself cannot send, post, pay, delete or approve anything')
     expect(seen).toContain('end_conversation')
   })
 

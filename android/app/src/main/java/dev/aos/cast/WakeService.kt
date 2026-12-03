@@ -161,7 +161,8 @@ class WakeService : Service() {
       "Read this aos approval to him in one sentence: #${a.id}, ${a.channel}${if (a.recipient.isNotBlank()) " to ${a.recipient}" else ""}: \"$what\"." +
         (if (sends) " Say it messages ${a.recipient.ifBlank { "someone" }} and is riskier, so he must say \"yes send\" to approve, or tap." else " He can say yes, or tap.") +
         (if (more > 0) " There are $more more in the app." else "") +
-        " Then stop. When he answers, say only \"one moment\": the phone decides it from his own voice, never you. Never say it is approved unless told so.",
+        " Mention it once only, then follow whatever he says next: never bring it up again, never ask him to approve, and never let it stop you doing what he asks." +
+        " If he answers it with a yes, say only \"one moment\": the phone decides it from his own voice, never you. Never say it is approved unless told so.",
     )
   }
 
@@ -173,6 +174,8 @@ class WakeService : Service() {
     val answer = t.heardSince(mark).trim()
     if (answer.isBlank()) return
     spoken = null
+    // Only a short answer with yes/no/send words is an answer to the approval; anything else means he moved on.
+    if (!WakeLogic.answersApproval(answer)) { Log.i("aos-live", "approval #${s.a.id}: he moved on ('${answer.take(60)}')"); return }
     val words = if (s.sends) WakeLogic.namedYes(answer) else WakeLogic.clearYes(answer, emptySet())
     val audio = t.voiceSince(at)
     val v = withContext(Dispatchers.IO) { loadSpk()?.let { Voiceprint.embed(loadModel(), it, RATE, WakeLogic.castGrammar(), audio) } }

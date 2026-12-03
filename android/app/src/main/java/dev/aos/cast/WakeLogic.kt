@@ -130,6 +130,12 @@ object WakeLogic {
   private fun words(s: String) = s.lowercase().replace(Regex("[^a-z\u0900-\u097F' ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
   private val SEND_WORDS = setOf("send", "sent", "bhej", "bhejo", "bhejdo", "post", "भेज", "भेजो", "भेजदो", "पोस्ट")
 
+  /** Looks like an answer to a read-out approval: short, with a yes, no, approve, reject or send word. */
+  fun answersApproval(answer: String): Boolean {
+    val w = words(answer)
+    return w.isNotEmpty() && w.size <= 6 && w.any { it in YES || it in NO || it in SEND_WORDS || it in setOf("approve", "approved", "reject") }
+  }
+
   /** For approvals that message other people: a short yes that names the action ("yes send", "haan bhej do"). */
   fun namedYes(answer: String): Boolean {
     val w = words(answer)
