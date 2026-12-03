@@ -3,6 +3,12 @@
 
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Lets the wake word bring the screen up from the home screen (Android blocks background
+       activity starts otherwise). Granted by the owner in Settings, "Display over other apps". -->
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
   <!-- Android 11+: let the app find the phone's speech recognizer and TTS engine -->
   <queries>
@@ -21,6 +27,8 @@
       android:name=".MainActivity"
       android:exported="true"
       android:launchMode="singleTop"
+      android:showWhenLocked="true"
+      android:turnScreenOn="true"
       android:windowSoftInputMode="adjustResize">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />
@@ -33,5 +41,9 @@
         <data android:scheme="aoscast" android:host="setup" />
       </intent-filter>
     </activity>
+    <service
+      android:name=".WakeService"
+      android:exported="false"
+      android:foregroundServiceType="microphone" />
   </application>
 </manifest>

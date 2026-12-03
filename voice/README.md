@@ -46,3 +46,18 @@ Idea credit: Lucius by Shiven Aggarwal (MIT): the character file changes tone, n
 alone never approves. No Lucius code is used.
 
 Build the APK: `cd android && JAVA_HOME=<JDK 17> ./gradlew assembleDebug` (needs the Android SDK in `local.properties`).
+
+## Wake word "Friday" (added 3 Dec)
+
+- **PC** (`voice/pc/friday_listen.py`, user units in `voice/systemd/`): Vosk with a wake-only grammar spots
+  a candidate; faster-whisper base.en checks the utterance starts with the wake word and writes down the command.
+  Reply spoken with piper (en_GB jenny) and shown as a notification. Everything local; ~300 MB RAM.
+  Install: copy the two units to `~/.config/systemd/user/`, `systemctl --user enable --now aos-cast-bridge aos-friday`.
+  Env in `~/.config/aos/cast.env`. Python venv + models in `~/.local/share/aos-cast/` (vosk, faster-whisper).
+- **Phone** (`WakeService.kt`): foreground service with the mic type (notification + mic dot always on).
+  Vosk spotter + a full Vosk pass for the words after "Friday"; "Friday" alone chimes and hands over to the
+  phone's own recognizer. Opens the reacting screen from the home screen or the lock screen only if
+  "Display over other apps" is allowed. The Vosk model is copied into the app as assets at build time:
+  `cp -r ~/.local/share/aos-cast/models/vosk-model-small-en-in-0.4 android/app/src/main/assets/vosk-en-in`
+  then write `assets/vosk-en-in.files` (one path per line), as it is not in git.
+- The name "Friday" is a personal persona file (`~/.config/aos/personas/operator.persona.md`), not the flavor.

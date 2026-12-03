@@ -1,0 +1,15 @@
+[Unit]
+Description=aos wake word listener (say "Friday, ...")
+After=aos-cast-bridge.service pipewire.service
+Wants=aos-cast-bridge.service
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/aos/cast.env
+ExecStart=%h/.local/share/aos-cast/venv/bin/python %h/Developer/Ayush/agent-os/connect-cast/voice/pc/friday_listen.py
+Restart=always
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=default.target

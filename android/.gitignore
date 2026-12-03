@@ -3,3 +3,4 @@ build/
 local.properties
 *.apk
 .kotlin/
+app/src/main/assets/vosk-en-in/

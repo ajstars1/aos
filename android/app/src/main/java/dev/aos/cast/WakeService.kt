@@ -1,0 +1,286 @@
+package dev.aos.cast
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import org.vosk.Model
+import org.vosk.Recognizer
+import java.io.File
+import kotlin.coroutines.resume
+
+/**
+ * Always listening for the wake word while it runs, from the home screen and with the screen
+ * off. A foreground service with a microphone type: Android shows a notification and the mic
+ * indicator the whole time. All audio stays on the phone (Vosk); only the command's words go
+ * to the bridge.
+ */
+class WakeService : Service() {
+  companion object {
+    private const val ACTION_STOP = "dev.aos.cast.STOP"
+    private const val ACTION_LISTEN = "dev.aos.cast.LISTEN"
+    private const val CHANNEL = "listening"
+    private const val NOTE_ID = 7
+    private const val RATE = 16000
+    const val WAKE = "friday"
+
+    fun start(c: Context) {
+      c.startForegroundService(Intent(c, WakeService::class.java))
+    }
+
+    fun stop(c: Context) {
+      c.startService(Intent(c, WakeService::class.java).setAction(ACTION_STOP))
+    }
+
+    fun listenNow(c: Context) {
+      c.startService(Intent(c, WakeService::class.java).setAction(ACTION_LISTEN))
+    }
+  }
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  @Volatile private var forceCommand = false
+  private var model: Model? = null
+  private val tones by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onCreate() {
+    super.onCreate()
+    Hub.init(this)
+    val nm = getSystemService(NotificationManager::class.java)
+    nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for the wake word", NotificationManager.IMPORTANCE_LOW))
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    when (intent?.action) {
+      ACTION_STOP -> {
+        stopSelf()
+        return START_NOT_STICKY
+      }
+      ACTION_LISTEN -> {
+        forceCommand = true
+        return START_STICKY
+      }
+    }
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+      Hub.status = "Mic permission needed"
+      stopSelf()
+      return START_NOT_STICKY
+    }
+    val n = note("Say \"Friday\" any time")
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      startForeground(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+    } else {
+      startForeground(NOTE_ID, n)
+    }
+    if (!Hub.alwaysOn) {
+      Hub.alwaysOn = true
+      scope.launch { run() }
+    }
+    return START_STICKY
+  }
+
+  override fun onDestroy() {
+    Hub.alwaysOn = false
+    scope.cancel()
+    model?.close()
+    tones.release()
+    super.onDestroy()
+  }
+
+  private fun note(text: String): Notification {
+    val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+    val stop = PendingIntent.getService(
+      this, 1, Intent(this, WakeService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+    )
+    return Notification.Builder(this, CHANNEL)
+      .setSmallIcon(R.drawable.ic_note)
+      .setContentTitle("Friday is listening")
+      .setContentText(text)
+      .setStyle(Notification.BigTextStyle().bigText(text))
+      .setOngoing(true)
+      .setContentIntent(open)
+      .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+      .build()
+  }
+
+  private fun updateNote(text: String) {
+    getSystemService(NotificationManager::class.java).notify(NOTE_ID, note(text))
+  }
+
+  private fun loadModel(): Model {
+    model?.let { return it }
+    val dir = File(filesDir, "vosk-en-in")
+    val marker = File(dir, ".ok-v1")
+    if (!marker.exists()) {
+      Hub.status = "Getting the wake word ready (first time only)"
+      dir.deleteRecursively()
+      val files = assets.open("vosk-en-in.files").bufferedReader().readLines().filter { it.isNotBlank() }
+      for (f in files) {
+        val out = File(dir, f)
+        out.parentFile?.mkdirs()
+        assets.open("vosk-en-in/$f").use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+      }
+      marker.writeText("ok")
+    }
+    return Model(dir.absolutePath).also { model = it }
+  }
+
+  @SuppressLint("MissingPermission") // checked in onStartCommand
+  private fun openMic(): AudioRecord {
+    val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+    return AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
+      AudioFormat.ENCODING_PCM_16BIT, maxOf(min, RATE))
+  }
+
+  private suspend fun run() {
+    val m = try {
+      loadModel()
+    } catch (e: Exception) {
+      withContext(Dispatchers.Main) { Hub.idle("Wake word failed to load: ${e.message}") }
+      stopSelf()
+      return
+    }
+    withContext(Dispatchers.Main) { if (Hub.phase != Phase.Setup) Hub.idle("Say \"Friday\" or tap") }
+    val spotter = Recognizer(m, RATE.toFloat(), WakeLogic.grammar(WAKE))
+    val full = Recognizer(m, RATE.toFloat())
+    val buf = ShortArray(RATE / 10)
+    val ring = ArrayDeque<ShortArray>()
+    try {
+      while (scope.isActive) {
+        // Mic on until something is for us.
+        val mic = openMic()
+        mic.startRecording()
+        spotter.reset()
+        full.reset()
+        ring.clear()
+        var candidate = false
+        var command: String? = null
+        while (scope.isActive && command == null) {
+          if (forceCommand) {
+            forceCommand = false
+            command = ""
+            break
+          }
+          val n = mic.read(buf, 0, buf.size)
+          if (n <= 0) continue
+          val chunk = buf.copyOf(n)
+          if (!candidate) {
+            ring.addLast(chunk)
+            if (ring.size > 15) ring.removeFirst()
+          }
+          val final = spotter.acceptWaveForm(chunk, n)
+          if (candidate) full.acceptWaveForm(chunk, n)
+          if (!final) {
+            val partial = WakeLogic.text(spotter.partialResult, "partial")
+            if (!candidate && partial.split(' ').contains(WAKE)) {
+              // Feed the full recognizer the last 1.5 s too, so the start of the sentence is kept.
+              candidate = true
+              full.reset()
+              for (c in ring) full.acceptWaveForm(c, c.size)
+              ring.clear()
+            }
+            continue
+          }
+          val spotted = WakeLogic.text(spotter.result)
+          val words = WakeLogic.wakeWords(spotted, WAKE)
+          if (!candidate) {
+            if (words == null) continue
+            // A short "Friday" can finish before any partial showed it: use the ring buffer.
+            full.reset()
+            for (c in ring) full.acceptWaveForm(c, c.size)
+          }
+          candidate = false
+          ring.clear()
+          val heard = WakeLogic.text(full.finalResult)
+          full.reset()
+          if (words == null) continue // "[unk] friday": Friday was mid-sentence, not a call
+          command = WakeLogic.command(heard, words)
+        }
+        mic.stop()
+        mic.release()
+        if (command != null) handle(command)
+      }
+    } finally {
+      spotter.close()
+      full.close()
+    }
+  }
+
+  /** A call came in. command may be empty ("Friday" alone): then listen for it. */
+  private suspend fun handle(command: String) {
+    withContext(Dispatchers.Main) {
+      tones.startTone(ToneGenerator.TONE_PROP_ACK, 150)
+      showScreen()
+    }
+    var text = command
+    if (text.isBlank()) {
+      delay(250)
+      text = withContext(Dispatchers.Main) { listenOnce() }.orEmpty()
+      if (text.isBlank()) {
+        withContext(Dispatchers.Main) { Hub.idle("Didn't catch that. Say \"Friday\" or tap") }
+        return
+      }
+    }
+    val reply = withContext(Dispatchers.Main) { Hub.turn(text) }
+    if (reply != null) updateNote("${Hub.agent?.name ?: "Friday"}: $reply")
+    // Don't listen to ourselves.
+    while (scope.isActive && withContext(Dispatchers.Main) { Hub.speaking() }) delay(150)
+    withContext(Dispatchers.Main) { if (Hub.phase == Phase.Idle) Hub.status = "Say \"Friday\" or tap" }
+  }
+
+  /** The phone's own recognizer (better than the small model) for the command after "Friday". */
+  private suspend fun listenOnce(): String? = suspendCancellableCoroutine { cont ->
+    val ears = Ears(this)
+    Hub.clearTurn()
+    Hub.phase = Phase.Listening
+    Hub.status = "Listening"
+    ears.listen(
+      locale = "en-IN",
+      onPartial = { Hub.heard = it },
+      onFinal = {
+        ears.stop()
+        if (cont.isActive) cont.resume(it)
+      },
+      onError = {
+        ears.stop()
+        if (cont.isActive) cont.resume(null)
+      },
+      onLevel = { Hub.level = it },
+    )
+    cont.invokeOnCancellation { ears.stop() }
+  }
+
+  /** Bring the reacting screen up, also from the home screen or over the lock screen. */
+  private fun showScreen() {
+    if (!Settings.canDrawOverlays(this)) return // Android blocks it without "Display over other apps"
+    startActivity(
+      Intent(this, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+    )
+  }
+}

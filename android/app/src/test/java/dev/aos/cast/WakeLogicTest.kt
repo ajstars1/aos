@@ -1,0 +1,26 @@
+package dev.aos.cast
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class WakeLogicTest {
+  @Test fun wakeOnlyAtTheStart() {
+    assertEquals(1, WakeLogic.wakeWords("friday", "friday"))
+    assertEquals(2, WakeLogic.wakeWords("hey friday [unk]", "friday"))
+    assertEquals(2, WakeLogic.wakeWords("okay friday", "friday"))
+    assertNull(WakeLogic.wakeWords("[unk] friday", "friday")) // "the meeting is on Friday"
+    assertNull(WakeLogic.wakeWords("", "friday"))
+    assertNull(WakeLogic.wakeWords("[unk] okay friday [unk]", "friday"))
+  }
+
+  @Test fun commandAfterTheWakeWord() {
+    assertEquals("are you here", WakeLogic.command("why are you here", 1)) // the small model hears "why"
+    assertEquals("are you here", WakeLogic.command("friday are you here", 1))
+    assertEquals("what's on my agenda", WakeLogic.command("hey friday what's on my agenda", 2))
+    assertEquals("plan my week", WakeLogic.command("fry day plan my week", 1))
+    assertEquals("", WakeLogic.command("friday", 1))
+    assertEquals("", WakeLogic.command("", 1))
+    assertEquals("are you there", WakeLogic.command("frightened are you there", 1)) // unknown spelling: drop wake words
+  }
+}

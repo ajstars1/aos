@@ -1,0 +1,14 @@
+[Unit]
+Description=aos cast voice bridge (talk to your agents)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Developer/Ayush/agent-os/connect-cast
+EnvironmentFile=-%h/.config/aos/cast.env
+ExecStart=%h/.bun/bin/bun voice/server.ts
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

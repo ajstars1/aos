@@ -3,7 +3,10 @@ package dev.aos.cast
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,6 +50,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -80,8 +85,34 @@ private val Neutral = Color(0xFF8A8A8A)
 class MainActivity : ComponentActivity() {
   private val vm: CastViewModel by viewModels()
 
+  private var afterMic: (() -> Unit)? = null
   private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-    if (granted) vm.tapOrb()
+    if (granted) afterMic?.invoke()
+    afterMic = null
+  }
+  private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+  private fun withMic(then: () -> Unit) {
+    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) then()
+    else {
+      afterMic = then
+      askMic.launch(Manifest.permission.RECORD_AUDIO)
+    }
+  }
+
+  private fun toggleAlways(on: Boolean) {
+    if (!on) {
+      vm.setAlwaysOn(false)
+      return
+    }
+    if (Build.VERSION.SDK_INT >= 33 &&
+      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+    withMic { vm.setAlwaysOn(true) }
+  }
+
+  private fun openOverlaySettings() {
+    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,7 +120,13 @@ class MainActivity : ComponentActivity() {
     handleSetupLink(intent)
     setContent {
       MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Bg, onSurface = Fg)) {
-        Screen(vm, onOrb = ::orb)
+        Screen(
+          vm,
+          onOrb = ::orb,
+          onAlways = ::toggleAlways,
+          canOverlay = { Settings.canDrawOverlays(this) },
+          onOverlay = ::openOverlaySettings,
+        )
       }
     }
   }
@@ -99,44 +136,77 @@ class MainActivity : ComponentActivity() {
     handleSetupLink(intent)
   }
 
-  /** aoscast://setup?url=http://<pc-address>:8787&token=... */
+  /** aoscast://setup?url=http://<pc-address>:8787&token=...[&listen=1] */
   private fun handleSetupLink(intent: Intent?) {
     val data = intent?.data ?: return
     if (data.scheme != "aoscast" || data.host != "setup") return
     val url = data.getQueryParameter("url").orEmpty()
     val token = data.getQueryParameter("token").orEmpty()
     if (url.startsWith("http://") || url.startsWith("https://")) vm.save(url, token)
+    if (data.getQueryParameter("listen") == "1") toggleAlways(true)
   }
 
   private fun orb() {
-    val needMic = vm.phase == Phase.Idle &&
-      checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-    if (needMic) askMic.launch(Manifest.permission.RECORD_AUDIO) else vm.tapOrb()
+    if (Hub.phase == Phase.Idle) withMic { vm.tapOrb() } else vm.tapOrb()
   }
 }
 
 @Composable
-private fun Screen(vm: CastViewModel, onOrb: () -> Unit) {
+private fun Screen(
+  vm: CastViewModel,
+  onOrb: () -> Unit,
+  onAlways: (Boolean) -> Unit,
+  canOverlay: () -> Boolean,
+  onOverlay: () -> Unit,
+) {
   Box(Modifier.fillMaxSize().background(Bg).safeDrawingPadding().imePadding()) {
-    if (vm.phase == Phase.Setup) Setup(vm) else Talk(vm, onOrb)
+    if (Hub.phase == Phase.Setup) Setup(vm) else Talk(vm, onOrb, onAlways, canOverlay, onOverlay)
   }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Talk(vm: CastViewModel, onOrb: () -> Unit) {
-  val accent by animateColorAsState(vm.agent?.let { Color(it.color) } ?: Neutral, tween(450), label = "accent")
+private fun Talk(
+  vm: CastViewModel,
+  onOrb: () -> Unit,
+  onAlways: (Boolean) -> Unit,
+  canOverlay: () -> Boolean,
+  onOverlay: () -> Unit,
+) {
+  val accent by animateColorAsState(Hub.agent?.let { Color(it.color) } ?: Neutral, tween(450), label = "accent")
   Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 16.dp)) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       Text(
-        "AOS · ${vm.cast?.flavor?.uppercase() ?: "CAST"}",
+        "AOS · ${Hub.cast?.flavor?.uppercase() ?: "CAST"}",
         color = Dim, fontSize = 13.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.weight(1f),
       )
       TextButton(onClick = vm::openSetup) { Text("Settings", color = Dim, fontSize = 12.sp) }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      vm.cast?.agents?.forEach { a -> AgentChip(a, on = vm.agent?.id == a.id) }
+      Hub.cast?.agents?.forEach { a -> AgentChip(a, on = Hub.agent?.id == a.id) }
+    }
+    Spacer(Modifier.height(10.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        Text("Always listen for \"Friday\"", color = Fg, fontSize = 14.sp)
+        Text(
+          if (Hub.alwaysOn) "On: works from the home screen and with the screen off" else "Off: tap the orb to talk",
+          color = Dim, fontSize = 11.sp,
+        )
+      }
+      Switch(
+        checked = Hub.alwaysOn,
+        onCheckedChange = onAlways,
+        colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF3A7BD5)),
+      )
+    }
+    if (Hub.alwaysOn && !canOverlay()) {
+      Text(
+        "Allow \"Display over other apps\" so Friday can open this screen when you call her from the home screen",
+        color = Color(0xFFE0A03A), fontSize = 12.sp,
+        modifier = Modifier.clickable(onClick = onOverlay).padding(vertical = 6.dp),
+      )
     }
 
     Column(
@@ -144,40 +214,40 @@ private fun Talk(vm: CastViewModel, onOrb: () -> Unit) {
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       Spacer(Modifier.height(28.dp))
-      Orb(vm.phase, accent, vm.level, onOrb)
+      Orb(Hub.phase, accent, Hub.level, onOrb)
       Spacer(Modifier.height(16.dp))
-      Text(vm.status, color = Dim, fontSize = 14.sp, textAlign = TextAlign.Center)
+      Text(Hub.status, color = Dim, fontSize = 14.sp, textAlign = TextAlign.Center)
       Spacer(Modifier.height(8.dp))
-      if (vm.heard.isNotBlank()) {
-        Text("“${vm.heard}”", color = Fg.copy(alpha = 0.8f), fontSize = 18.sp, textAlign = TextAlign.Center)
+      if (Hub.heard.isNotBlank()) {
+        Text("“${Hub.heard}”", color = Fg.copy(alpha = 0.8f), fontSize = 18.sp, textAlign = TextAlign.Center)
       }
       Spacer(Modifier.height(22.dp))
-      vm.agent?.let { a ->
+      Hub.agent?.let { a ->
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
           Box(Modifier.size(10.dp).clip(CircleShape).background(Color(a.color)))
           Spacer(Modifier.width(10.dp))
           Text(a.name, color = Fg, fontSize = 21.sp, fontWeight = FontWeight.Bold)
           Spacer(Modifier.width(10.dp))
           Text(
-            vm.tierLine, color = Dim, fontSize = 12.sp,
+            Hub.tierLine, color = Dim, fontSize = 12.sp,
             modifier = Modifier.border(1.dp, Line, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
           )
         }
         Spacer(Modifier.height(10.dp))
       }
-      if (vm.reply.isNotBlank()) {
-        Text(vm.reply, color = Fg, fontSize = 19.sp, lineHeight = 28.sp, modifier = Modifier.fillMaxWidth())
+      if (Hub.reply.isNotBlank()) {
+        Text(Hub.reply, color = Fg, fontSize = 19.sp, lineHeight = 28.sp, modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(10.dp))
       }
-      if (vm.reasons.isNotBlank()) {
-        Text(vm.reasons, color = Dim, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
+      if (Hub.reasons.isNotBlank()) {
+        Text(Hub.reasons, color = Dim, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
       }
     }
 
-    TypeBox(enabled = vm.phase == Phase.Idle || vm.phase == Phase.Speaking, onSend = vm::send)
+    TypeBox(enabled = Hub.phase == Phase.Idle || Hub.phase == Phase.Speaking, onSend = vm::send)
     Spacer(Modifier.height(6.dp))
     Text(
-      vm.footer + if (vm.onDeviceSpeech) " · speech on this phone" else "",
+      Hub.footer + if (vm.onDeviceSpeech) " · speech on this phone" else "",
       color = Dim, fontSize = 11.sp,
     )
   }
@@ -274,8 +344,8 @@ private fun fieldColors() = OutlinedTextFieldDefaults.colors(
 
 @Composable
 private fun Setup(vm: CastViewModel) {
-  var url by rememberSaveable { mutableStateOf(vm.url.ifBlank { "http://" }) }
-  var token by rememberSaveable { mutableStateOf(vm.token) }
+  var url by rememberSaveable { mutableStateOf(Hub.url.ifBlank { "http://" }) }
+  var token by rememberSaveable { mutableStateOf(Hub.token) }
   Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
     Text("Connect to your aos bridge", color = Fg, fontSize = 22.sp, fontWeight = FontWeight.Bold)
     Text(
@@ -288,7 +358,7 @@ private fun Setup(vm: CastViewModel) {
       token, { token = it.trim() }, label = { Text("Token") }, singleLine = true,
       visualTransformation = PasswordVisualTransformation(), colors = fieldColors(), modifier = Modifier.fillMaxWidth(),
     )
-    Text(vm.status.takeIf { it != "Tap to talk" }.orEmpty(), color = Dim, fontSize = 13.sp)
+    Text(Hub.status.takeIf { it != "Tap to talk" }.orEmpty(), color = Dim, fontSize = 13.sp)
     Box(
       Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF3A7BD5))
         .clickable { vm.save(url, token) }.padding(vertical = 14.dp),

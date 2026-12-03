@@ -12,8 +12,10 @@ android {
     applicationId = "dev.aos.cast"
     minSdk = 26
     targetSdk = 35
-    versionCode = 1
-    versionName = "0.1.0"
+    versionCode = 2
+    versionName = "0.2.0"
+    // Phones only (Vosk ships native code for every CPU; this keeps the APK small)
+    ndk { abiFilters += listOf("arm64-v8a") }
   }
 
   buildTypes {
@@ -38,5 +40,8 @@ dependencies {
   implementation(libs.compose.foundation)
   implementation(libs.compose.material3)
   implementation(libs.kotlinx.coroutines.android)
+  // Vosk: free, offline speech recognition (Apache 2.0), used for the wake word
+  implementation(libs.vosk.android) { exclude(group = "net.java.dev.jna") }
+  implementation(variantOf(libs.jna) { artifactType("aar") })
   testImplementation(libs.junit)
 }
