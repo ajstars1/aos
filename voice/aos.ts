@@ -42,14 +42,14 @@ export const VOICE_TOOLS: readonly VoiceTool[] = [
     description: 'Search open tasks in aos by words, venture or owner.',
     parameters: {
       type: 'object',
-      properties: { query: { type: 'string' }, venture: { type: 'string' }, owner: { type: 'string', enum: ['ayush', 'claude', 'shiven', 'family'] } },
+      properties: { query: { type: 'string' }, venture: { type: 'string' }, owner: { type: 'string', description: 'who the task is for, as aos names them' } },
     },
     toAos: (a) => ({
       tool: 'task_list',
       args: {
         ...(typeof a.query === 'string' && a.query ? { query: a.query.slice(0, 200) } : {}),
         ...(typeof a.venture === 'string' && a.venture ? { venture: a.venture.slice(0, 40) } : {}),
-        ...(typeof a.owner === 'string' && ['ayush', 'claude', 'shiven', 'family'].includes(a.owner) ? { owner: a.owner } : {}),
+        ...(typeof a.owner === 'string' && /^[a-z]{2,20}$/.test(a.owner) ? { owner: a.owner } : {}),
         limit: 15,
       },
     }),
