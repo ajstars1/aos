@@ -25,6 +25,8 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
 
   private data class Pending(val name: String, val number: String, val turn: Int, val at: Long, val mark: Int, val asked: Set<String>)
   private var pending: Pending? = null
+  /** Calls on/off from the bridge, per conversation: only his tap on an aos approval turns it on. */
+  @Volatile var callsOn = false
 
   /** Shows "Call X?" with Call / Cancel buttons on the overlay (his tap is a yes too). */
   var onAsk: ((String) -> Unit)? = null
@@ -32,7 +34,7 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
 
   /** His tap on Call. Dials the contact he was asked about; nothing else. */
   fun tapCall(): String {
-    if (!CALLS_ON) return "Calling is switched off."
+    if (!callsOn) return "Calling is switched off."
     val p = pending ?: return "Nothing to call."
     return dial(p, talk())
   }
@@ -74,7 +76,7 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
 
   private suspend fun call(name: String, confirm: Boolean): String {
     val t = talk() ?: return "No conversation."
-    if (!CALLS_ON) return "NOT CALLED: calling is switched off for now. Tell him plainly."
+    if (!callsOn) return "NOT CALLED: calling is switched off for now. Tell him plainly."
     if (t.typed) return "NOT CALLED: calls need his own voice, not typed or test text."
     val p = pending
     if (confirm && p != null) {
@@ -135,8 +137,6 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
   }
 
   companion object {
-    /** Off until the yes check is proven on his phone (3 Dec: a call went out he never asked for). */
-    const val CALLS_ON = false
     val FAMILY = listOf(
       listOf("mom", "mummy", "mum", "mumma", "mama", "maa", "ma", "mother", "ammi"),
       listOf("dad", "papa", "daddy", "father", "pappa", "pitaji", "abbu"),

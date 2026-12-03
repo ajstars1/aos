@@ -43,7 +43,7 @@ sealed interface TurnEvent {
 class BridgeException(message: String) : IOException(message)
 
 /** A one-use Gemini Live token from the bridge; the persona and core rules are locked into it. */
-data class LiveToken(val token: String, val model: String, val agent: Agent, val session: String?)
+data class LiveToken(val token: String, val model: String, val agent: Agent, val session: String?, val calls: Boolean = false)
 
 /** Parsing lives apart from the network so unit tests can run it on the JVM. */
 object Wire {
@@ -162,7 +162,19 @@ class Bridge(private val baseUrl: String, private val token: String) {
       c.setRequestProperty("Content-Type", "application/json")
       c.outputStream.use { it.write(JSONObject().put("id", id).put("decision", if (approve) "approved" else "rejected").toString().toByteArray()) }
       check(c)
-      JSONObject(c.inputStream.bufferedReader().readText()).optString("text")
+      val o = JSONObject(c.inputStream.bufferedReader().readText())
+      o.optString("applied").ifBlank { if (approve) "Approved." else "Rejected." }
+    } finally {
+      c.disconnect()
+    }
+  }
+
+  /** Pending aos approvals, for the overlay pop-up. */
+  suspend fun approvalsPending(): List<Approval> = withContext(Dispatchers.IO) {
+    val c = open("/v1/approvals")
+    try {
+      check(c)
+      approvals(JSONObject(c.inputStream.bufferedReader().readText()))
     } finally {
       c.disconnect()
     }
@@ -179,7 +191,7 @@ class Bridge(private val baseUrl: String, private val token: String) {
       if (c.responseCode == 503) return@withContext null
       check(c)
       val o = JSONObject(c.inputStream.bufferedReader().readText())
-      LiveToken(o.getString("token"), o.getString("model"), Wire.agent(o.getJSONObject("agent")), o.optString("session").takeIf { it.isNotEmpty() })
+      LiveToken(o.getString("token"), o.getString("model"), Wire.agent(o.getJSONObject("agent")), o.optString("session").takeIf { it.isNotEmpty() }, o.optBoolean("calls"))
     } finally {
       c.disconnect()
     }

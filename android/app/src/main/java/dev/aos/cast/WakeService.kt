@@ -31,6 +31,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.File
@@ -78,7 +79,65 @@ class WakeService : Service() {
   @Volatile private var forceCommand = false
   @Volatile private var askText: String? = null
   @Volatile private var current: LiveTalk? = null
-  private val bubble by lazy { Bubble(this) { current?.stop() } }
+  private val bubble: Bubble by lazy { Bubble(this) { current?.stop() ?: bubble.hide() } }
+  private val shownApprovals = mutableSetOf<Int>()
+
+  /**
+   * An aos approval as a pop-up on the overlay, opening it (and lighting the screen) when it is closed.
+   * His tap is the only way to decide it; the result goes to the open conversation, if any. Main thread.
+   */
+  private fun popApproval(list: List<Approval>, again: Boolean = false) {
+    val a = list.firstOrNull { again || it.id !in shownApprovals } ?: return
+    if (!bubble.allowed()) return
+    shownApprovals += a.id
+    val solo = current == null
+    if (solo) {
+      bubble.show("aos", 0xff8b7cf6)
+      bubble.state("Needs your OK")
+      wakeScreen()
+    }
+    bubble.approval(a, list.size - 1) { yes ->
+      scope.launch {
+        val msg = runCatching { Hub.bridge().decide(a.id, yes) }.getOrElse { "That didn't go through: ${it.message}" }
+        Log.i("aos-live", "approval #${a.id} ${if (yes) "approved" else "rejected"} by tap: $msg")
+        val next = if (msg.startsWith("Calls are on")) " Calls work from his next conversation." else ""
+        current?.note("He just tapped ${if (yes) "Approve" else "Reject"} on aos approval #${a.id}. Result: $msg$next Tell him in one short sentence.")
+        withContext(Dispatchers.Main) {
+          if (current == null) {
+            bubble.state(msg)
+            kotlinx.coroutines.delay(1800)
+            if (current == null) bubble.hide()
+          }
+        }
+      }
+    }
+  }
+
+  /** After a hand-off: keep the conversation open and read aos's answer in as soon as it lands (up to 3 min). */
+  private fun awaitAos(agent: String) {
+    val mine = current ?: return
+    mine.holdUntil = System.currentTimeMillis() + 180_000
+    scope.launch {
+      repeat(36) {
+        delay(5_000)
+        if (current !== mine) return@launch
+        val said = runCatching { Hub.bridge().tool(agent, "aos_said", JSONObject(), null, false) }.getOrNull() ?: return@repeat
+        if (said.startsWith("aos answered:")) {
+          Log.i("aos-live", "aos answer arrived")
+          mine.note("$said Read this to him now, briefly, in your own words.")
+          mine.holdUntil = System.currentTimeMillis() + 20_000
+          return@launch
+        }
+      }
+      if (current === mine) mine.holdUntil = 0
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun wakeScreen() {
+    val pm = getSystemService(android.os.PowerManager::class.java)
+    if (!pm.isInteractive) pm.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "aos:approval").acquire(10_000)
+  }
   private val phone by lazy { PhoneControl(this) { current } }
   private var model: Model? = null
   private var spk: org.vosk.SpeakerModel? = null
@@ -93,6 +152,16 @@ class WakeService : Service() {
     Hub.voiceKnown = voiceprint.enrolled
     val nm = getSystemService(NotificationManager::class.java)
     nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for the wake word", NotificationManager.IMPORTANCE_LOW))
+    // New aos approvals pop up on the overlay within ~15 s, even when no one is talking.
+    scope.launch {
+      while (isActive) {
+        kotlinx.coroutines.delay(15_000)
+        if (!Hub.configured()) continue
+        val list = runCatching { Hub.bridge().approvalsPending() }.getOrNull() ?: continue
+        shownApprovals.retainAll(list.map { it.id }.toSet())
+        if (list.any { it.id !in shownApprovals }) withContext(Dispatchers.Main) { popApproval(list) }
+      }
+    }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -335,18 +404,11 @@ class WakeService : Service() {
       bubble.state("Listening")
       val session = live.session
       val log: (String, String) -> Unit = { kind, text -> if (session != null && text.isNotBlank()) scope.launch { Hub.bridge().log(session, kind, text) } }
+      phone.callsOn = live.calls
       // Pending aos approvals: answerable by his own tap on the overlay (never by the voice).
       scope.launch {
-        val pend = runCatching { approvals(Hub.bridge().board()) }.getOrDefault(emptyList())
-        val first = pend.firstOrNull() ?: return@launch
-        withContext(Dispatchers.Main) {
-          bubble.approval(first, pend.size - 1) { yes ->
-            scope.launch {
-              val out = runCatching { Hub.bridge().decide(first.id, yes) }
-              log("tool", "approval #${first.id} ${if (yes) "approved" else "rejected"} by tap: ${out.exceptionOrNull()?.message ?: "ok"}")
-            }
-          }
-        }
+        val pend = runCatching { Hub.bridge().approvalsPending() }.getOrDefault(emptyList())
+        withContext(Dispatchers.Main) { popApproval(pend, again = true) }
       }
       val talk = LiveTalk(
         live, audio,
@@ -369,6 +431,7 @@ class WakeService : Service() {
           } else {
             val out = runCatching { Hub.bridge().tool(live.agent.id, name, args, session, ask != null) }
             Log.i("aos-live", "tool $name -> ${out.exceptionOrNull()?.message ?: "ok"}")
+            if (name == "aos_ask" && out.getOrNull()?.startsWith("Handed to aos") == true) awaitAos(live.agent.id)
             out.getOrThrow()
           }
         },

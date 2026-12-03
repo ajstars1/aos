@@ -22,6 +22,7 @@ import { type AgendaSource, mcpAgenda } from './agenda'
 import { type AosCall, OWNER_AOS, mcpCaller } from './aos'
 import { discordLog, type VoiceLog } from './discord-log'
 import { type AosHand, aosHand } from './hand'
+import { castSettings } from './settings'
 import { createApp } from './app'
 import { claudeProvider, geminiProvider, stubProvider } from './providers'
 import { fileSpend } from './spend'
@@ -121,6 +122,7 @@ const app = createApp({
   owner,
   voiceLog,
   hand,
+  settings: castSettings(join(homedir(), '.config', 'aos', 'cast-settings.json')),
   memoryFile: join(homedir(), '.local', 'state', 'aos-voice', 'memory.json'),
   timeZone: tz,
   gemini: studioKey ? makeGemini(studioKey) : undefined,

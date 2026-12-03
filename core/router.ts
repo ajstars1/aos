@@ -22,6 +22,8 @@ export type Route = {
   localReply?: string
   /** True when the agent was called by name */
   addressed: boolean
+  /** Work for aos (the brain behind every voice), not something the voice answers alone */
+  toAos?: boolean
 }
 
 export type RouteContext = {
@@ -35,6 +37,18 @@ const FILLER = new Set(['hey', 'hi', 'ok', 'okay', 'hello', 'yo', 'oi', 'arre', 
 
 function words(s: string): string[] {
   return s.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, ' ').split(/\s+/).filter(Boolean)
+}
+
+// The voices are personalities only: aos does the work. A voice answers alone only small talk and
+// trivial on-device actions; anything else is work and goes to aos (aos_ask).
+const TRIVIAL = /^(?:(?:what(?:'s| is) the )?(?:time|date|day)\b|(?:set |start )?(?:a )?(?:timer|alarm)\b|(?:turn |switch )?(?:the )?(?:torch|flash ?light)\b|(?:play|pause|resume|stop|next|previous|skip)\b|(?:open)\b|(?:hi|hey|hello|thanks|thank you|good (?:morning|night|evening)|how are you|bye)\b)/i
+const WORK = /\b(task|todo|remind|check|fix|build|deploy|setting|turn (?:on|off) calls|calls? (?:on|off)|email|mail|message|send|post|reply|draft|research|find|look up|search|schedule|meeting|call|approve|update|write|plan|review|status|lead|client|aos)\b/i
+
+/** Work for aos rather than something the voice answers alone. */
+export function needsAos(text: string): boolean {
+  const t = text.trim()
+  if (!t || TRIVIAL.test(t)) return false
+  return WORK.test(t) || words(t).length > 12
 }
 
 /** Step 1: called by name in the first few words? */
@@ -185,5 +199,7 @@ export function route(text: string, agents: readonly Persona[], ctx: RouteContex
       addressed: Boolean(called),
     }
   }
-  return { agent, tier: fit.tier, text: body, reasons, addressed: Boolean(called) }
+  const toAos = needsAos(body)
+  if (toAos) reasons.push('work: aos does it, the voice hands it over')
+  return { agent, tier: fit.tier, text: body, reasons, addressed: Boolean(called), toAos }
 }

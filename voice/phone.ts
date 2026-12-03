@@ -48,12 +48,13 @@ export const PHONE_TOOLS: readonly PhoneTool[] = [
 
 /** Live declarations: only for an agent allowed to run the phone, only in a session on the phone. */
 /** Calls are switched off until the yes check is proven on the phone (3 Dec: a call went out without his request). */
-export const CALLS_ENABLED = false
 
-export function phoneDeclarations(permissions: readonly Permission[], device: string | undefined): Array<Record<string, unknown>> {
+export function phoneDeclarations(permissions: readonly Permission[], device: string | undefined, calls = false): Array<Record<string, unknown>> {
   if (device !== 'phone' || !permissions.includes('phone')) return []
   // Blocking: the voice waits for the phone's answer, so it can't claim a call the phone refused.
-  return PHONE_TOOLS.filter((t) => CALLS_ENABLED || t.name !== 'phone_call').map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters }))
+  return PHONE_TOOLS.filter((t) => calls || t.name !== 'phone_call').map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters }))
 }
 
-export const PHONE_WAYS = `You are running on his phone and can work it with your phone_ tools. Placing phone calls is paused for now, on purpose, while the yes check is being made safe (a call went out by mistake earlier). If he asks, say that in one friendly sentence, apologise, and offer to hand it to aos with aos_ask (aos will ask him to confirm in Discord). Don't argue about it, don't blame settings, and don't pretend you can turn it on. Every time he asks you to call someone, call phone_call with his exact words for the person ("mom", not "Mummy ji"), even if you tried before in this conversation. Never say a contact was found, not found or is being called unless phone_call said so just now; repeat what it returned. Never say calling, connecting, dialing or ringing unless phone_call returned "Calling <name>." If it returned NOT CALLED, say plainly that you did not call. Placing a call always needs his yes first, every single time, even if he just asked. Say what you did in a few words ("done, alarm at 7").`
+export const CALLS_OFF_WAYS = `Placing phone calls is switched off right now. If he asks you to call someone, say so in one friendly sentence and offer to ask aos to switch calls on; if he agrees, call aos_ask with "turn calls on". aos then puts an Approve / Reject card on this phone and only his tap turns calls on. Don't argue and don't pretend you can turn it on yourself.`
+
+export const PHONE_WAYS = `You are running on his phone and can work it with your phone_ tools. Every time he asks you to call someone, call phone_call with his exact words for the person ("mom", not "Mummy ji"), even if you tried before in this conversation. Never say a contact was found, not found or is being called unless phone_call said so just now; repeat what it returned. Never say calling, connecting, dialing or ringing unless phone_call returned "Calling <name>." If it returned NOT CALLED, say plainly that you did not call. Placing a call always needs his yes first, every single time, even if he just asked. Say what you did in a few words ("done, alarm at 7").`

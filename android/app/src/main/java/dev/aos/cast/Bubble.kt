@@ -180,44 +180,69 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
   }
 
   /** One pending aos approval above the pill, with the owner's own Approve / Reject buttons. */
+  /** An aos approval as a glass pill over the sheet, same style as the call card. Only his tap decides. */
   fun approval(a: Approval, more: Int, decide: (Boolean) -> Unit) {
     val root = sheet ?: return
     card?.let { root.removeView(it) }
-    val pad = dp(12f).toInt()
+    val what = a.draft.lines().firstOrNull { it.isNotBlank() && !it.startsWith("SEND AS") }?.take(160).orEmpty()
+    val title = if (a.channel == "aos-cast" && what.startsWith("SETTING calls=")) "Turn phone calls ${what.substringAfter("=").trim()}" else what
+    card = pill(
+      "NEEDS YOU · #${a.id} ${a.channel}${if (a.recipient.isNotBlank() && a.recipient != "phone") " → ${a.recipient}" else ""}${if (more > 0) " · +$more" else ""}",
+      title, "Approve", "Reject",
+    ) { yes -> card = null; decide(yes) }
+  }
+
+  private fun pill(label: String, title: String, yesText: String, noText: String, done: (Boolean) -> Unit): View? {
+    val root = sheet ?: return null
+    val pad = dp(14f).toInt()
     val box = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
-      setPadding(pad, pad, pad, pad)
-      background = GradientDrawable().apply { cornerRadius = dp(20f); setColor(Color.argb(225, 14, 15, 20)); setStroke(dp(1f).toInt(), Color.argb(46, 255, 255, 255)) }
+      setPadding(pad + pad / 2, pad, pad, pad)
+      background = GradientDrawable().apply {
+        cornerRadius = dp(30f)
+        colors = intArrayOf(Color.argb(190, 10, 11, 16), Color.argb(215, 18, 20, 28))
+        orientation = GradientDrawable.Orientation.TOP_BOTTOM
+        setStroke(dp(1f).toInt(), Color.argb(46, 255, 255, 255))
+      }
       elevation = dp(10f)
+      alpha = 0f
+      translationY = dp(24f)
     }
     box.addView(TextView(context).apply {
-      text = "Needs you: #${a.id} ${a.channel} → ${a.recipient}${if (more > 0) "  (+$more more in the app)" else ""}"
-      setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+      text = label.uppercase(); setTextColor(Color.argb(200, 255, 255, 255)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f); letterSpacing = 0.12f
+      maxLines = 1; ellipsize = TextUtils.TruncateAt.END
     })
     box.addView(TextView(context).apply {
-      text = a.draft.lines().firstOrNull { it.isNotBlank() && !it.startsWith("SEND AS") }?.take(160) ?: ""
-      setTextColor(Color.argb(160, 255, 255, 255)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+      text = title; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); maxLines = 3; ellipsize = TextUtils.TruncateAt.END
+      setPadding(0, pad / 4, 0, pad / 2)
     })
-    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, pad / 2, 0, 0) }
-    for (yes in listOf(true, false)) {
+    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END }
+    for (ok in listOf(false, true)) {
       row.addView(TextView(context).apply {
-        text = if (yes) "✅ Approve" else "❌ Reject"
-        setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        setPadding(pad, pad / 2, pad, pad / 2)
-        background = GradientDrawable().apply { cornerRadius = dp(12f); setColor(if (yes) Color.rgb(46, 158, 91) else Color.rgb(180, 72, 60)) }
-        setOnClickListener {
-          row.isEnabled = false
-          card?.let { root.removeView(it) }; card = null
-          decide(yes)
+        text = if (ok) yesText else noText
+        setTextColor(if (ok) Color.WHITE else Color.argb(190, 255, 255, 255))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setPadding(pad + pad / 3, pad * 2 / 3, pad + pad / 3, pad * 2 / 3)
+        background = GradientDrawable().apply {
+          cornerRadius = dp(22f)
+          if (ok) setColor(Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent)))
+          else setColor(Color.argb(20, 255, 255, 255))
+          setStroke(dp(1f).toInt(), if (ok) accent else Color.argb(46, 255, 255, 255))
         }
-      }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = pad })
+        setOnClickListener {
+          if (!row.isEnabled) return@setOnClickListener
+          row.isEnabled = false
+          (box.parent as? android.view.ViewGroup)?.removeView(box)
+          done(ok)
+        }
+      }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = pad / 2 })
     }
     box.addView(row)
     root.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
-      val side = dp(14f).toInt()
-      setMargins(side, dp(8f).toInt(), side, 0)
+      val side = dp(14f).toInt(); setMargins(side, dp(10f).toInt(), side, 0)
     })
-    card = box
+    box.animate().alpha(1f).translationY(0f).setDuration(320).setInterpolator(OvershootInterpolator(0.8f)).start()
+    return box
   }
 
   private var call: View? = null

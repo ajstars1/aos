@@ -15,9 +15,10 @@ import type { SpendBook } from './spend'
 import { PAGE_HTML } from './page'
 import { type Gemini, liveInstruction } from './gemini'
 import { type AosCall, declarations, runTool } from './aos'
-import { PHONE_WAYS, phoneDeclarations } from './phone'
+import { CALLS_OFF_WAYS, PHONE_WAYS, phoneDeclarations } from './phone'
 import { type AosHand, HAND_TOOLS } from './hand'
 import { unbackedClaim } from './claims'
+import { type Settings, settingOf } from './settings'
 import { board, decide, voiceLines } from './board'
 import { dayMemory } from './memory'
 import { noLog, type VoiceLog } from './discord-log'
@@ -44,6 +45,8 @@ export type Deps = {
   memoryFile?: string
   /** Friday's direct line to the main aos agent */
   hand?: AosHand
+  /** Phone settings only his tap on an approval turns on */
+  settings?: Settings
   /** The owner's own aos access for the app's board (adds approval_decide); never handed to a voice */
   owner?: AosCall
 }
@@ -65,6 +68,15 @@ function safeEqual(a: string, b: string): boolean {
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+type Pending = { id: number; channel: string; recipient: string; draft: string }
+async function pendingApprovals(owner: AosCall): Promise<Pending[]> {
+  const v: unknown = JSON.parse(await owner('approval_list', { status: 'pending' }))
+  const list = Array.isArray(v) ? v : []
+  return list
+    .filter((a): a is Record<string, unknown> => typeof a === 'object' && a !== null && typeof (a as { id?: unknown }).id === 'number')
+    .map((a) => ({ id: a.id as number, channel: String(a.channel ?? ''), recipient: String(a.recipient ?? ''), draft: String(a.draft ?? '') }))
 }
 
 export function createApp(deps: Deps): (req: Request) => Promise<Response> {
@@ -155,6 +167,14 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         if (!deps.owner) return json(503, { error: 'aos_not_connected' })
         return json(200, await board(deps.owner, lines))
       }
+      if (req.method === 'GET' && url.pathname === '/v1/approvals') {
+        if (!deps.owner) return json(503, { error: 'aos_not_connected' })
+        try {
+          return json(200, { approvals: await pendingApprovals(deps.owner) })
+        } catch (e) {
+          return json(502, { error: e instanceof Error ? e.message : 'aos_failed' })
+        }
+      }
       if (req.method === 'POST' && url.pathname === '/v1/approval') {
         if (!deps.owner) return json(503, { error: 'aos_not_connected' })
         if (limited()) return json(429, { error: 'rate_limited' })
@@ -167,10 +187,21 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const b = DecideBody.safeParse(raw)
         if (!b.success) return json(400, { error: 'bad_request' })
         try {
+          const pending = await pendingApprovals(deps.owner)
+          const asked = pending.find((a) => a.id === b.data.id)
           const text = await decide(deps.owner, b.data.id, b.data.decision)
           log(`approval ${b.data.id} ${b.data.decision} by the owner's tap`)
           lines.add(`✋ approval #${b.data.id} ${b.data.decision} (tap in the app)`)
-          return json(200, { text })
+          // A cast setting (calls on/off) is applied here, by his tap, and nowhere else.
+          const setting = asked ? settingOf(asked) : null
+          let applied = ''
+          if (setting && b.data.decision === 'approved' && deps.settings) {
+            deps.settings.set({ [setting.key]: setting.on })
+            applied = `Calls are ${setting.on ? 'on' : 'off'} now.`
+            log(`setting ${setting.key}=${setting.on ? 'on' : 'off'} applied by the owner's tap on #${b.data.id}`)
+          }
+          await deps.hand?.notify(`[approval] Ayush tapped ${b.data.decision === 'approved' ? 'Approve' : 'Reject'} on #${b.data.id} on his phone.${applied ? ` ${applied}` : ''} If it was yours, carry on (or stop) and tell him in the DM, starting with "↩️".`)
+          return json(200, { text, applied })
         } catch (e) {
           return json(502, { error: e instanceof Error ? e.message : 'aos_failed' })
         }
@@ -228,10 +259,11 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         })
         const earlier = memory.recall(agent.id, at)
         const aosTools = deps.aos ? declarations(agent.permissions) : []
-        const phone = phoneDeclarations(agent.permissions, b.data.device)
+        const calls = deps.settings?.get().calls ?? false
+        const phone = phoneDeclarations(agent.permissions, b.data.device, calls)
         const handTools = deps.hand && agent.permissions.includes('hand_off') ? [...HAND_TOOLS] : []
         const tools = [...aosTools, ...handTools, ...phone]
-        const instruction = liveInstruction(sys, aosTools.length > 0) + (phone.length ? `\n${PHONE_WAYS}` : '') + (earlier ? `\n\n${earlier}` : '')
+        const instruction = liveInstruction(sys, aosTools.length > 0) + (phone.length ? `\n${PHONE_WAYS}${calls ? '' : `\n${CALLS_OFF_WAYS}`}` : '') + (earlier ? `\n\n${earlier}` : '')
         const s = await deps.gemini.liveToken(instruction, agent, at, tools)
         log(`live ${agent.id} ${s.model}`)
         const session = randomBytes(6).toString('hex')
@@ -239,7 +271,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         if (sessions.size > 200) sessions.delete(sessions.keys().next().value!)
         const clock = new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: deps.timeZone }).format(at)
         vlog.start(session, `🎙️ **${agent.name}** · ${b.data.device || 'device'} · ${clock} · ${s.model}${aosTools.length ? ' · aos tools on' : ''}${phone.length ? ' · phone control on' : ''}`)
-        return json(200, { ...s, agent: publicAgent(agent), session })
+        return json(200, { ...s, agent: publicAgent(agent), session, calls })
       }
 
       if (req.method === 'POST' && url.pathname === '/v1/turn') {
@@ -298,7 +330,10 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
                       ? deps.providers.stub
                       : deps.providers.claude
                 const earlier = memory.recall(r.agent.id, at)
-                const out = await provider(choice, earlier ? `${sys}\n\n${earlier}` : sys, r.text)
+                const noHand = r.toAos && r.agent.permissions.includes('hand_off')
+                  ? "\n\nThis is work for aos, and in this text turn you have no aos_ask tool. Tell him in one sentence to say it to you by voice on the phone (you'll hand it to aos), or to tell aos in Discord. Never say you passed it on."
+                  : ''
+                const out = await provider(choice, (earlier ? `${sys}\n\n${earlier}` : sys) + noHand, r.text)
                 text = out.text
                 memory.add(r.agent.id, r.text, text, at)
                 costUsd = out.costUsd

@@ -21,7 +21,7 @@ export const HAND_TOOLS = [
   {
     name: 'aos_ask',
     description:
-      "Hand a job to aos, the main agent on Ayush's PC (the one he talks to in Discord). Use it when he asks for something you can't do yourself: change a setting, fix or build something, check something on the PC, turn phone calls back on, anything bigger than your tools. Pass his request in his own words. Call it before saying anything about aos: only after it returns Handed to aos may you say aos has it. Never say you passed something on, or that aos is working on it, unless this tool returned that.",
+      "Hand a job to aos, the main agent on Ayush's PC (the one he talks to in Discord). aos is the brain, you are the voice: use it for ANY work request (tasks, checks, fixes, settings, messages, research, calls, anything about his projects), right away and by default. Only small talk and trivial on-device things (time, timer, torch, play or pause) are yours alone. Pass his request in his own words. Call it before saying anything about aos: only after it returns Handed to aos may you say aos has it. Never say you passed something on, or that aos is working on it, unless this tool returned that. aos's answer is read to you the moment it arrives: then read it to him.",
     parameters: {
       type: 'object',
       properties: { request: { type: 'string', description: 'What he asked for, in his words.' } },
@@ -43,7 +43,7 @@ export function waitingOnQuestion(screen: string): boolean {
 
 export function handLine(dmChannel: string, request: string): string {
   const said = request.replace(/\s+/g, ' ').replace(/"/g, "'").trim().slice(0, 500)
-  return `[voice] Ayush, talking to Friday on his phone, asks: "${said}". Treat it as his message in the DM (chat_id ${dmChannel}), with all your usual rules: anything that sends, posts, pays, calls, deletes or turns phone calls back on still needs his yes in Discord first. Answer in that DM with the reply tool, starting with "${HAND_MARK}", in a few plain sentences Friday can read aloud.`
+  return `[voice] Ayush, talking to Friday on his phone, asks: "${said}". Treat it as his message in the DM (chat_id ${dmChannel}), with all your usual rules: anything that sends, posts, pays, calls, deletes or turns phone calls back on still needs his yes in Discord first. For a phone setting (calls on or off) raise approval_request with channel "aos-cast", recipient "phone" and a draft whose first line is exactly "SETTING calls=on" (or "SETTING calls=off"); his tap on the phone applies it. Answer in that DM with the reply tool, starting with "${HAND_MARK}", in a few plain sentences Friday can read aloud.`
 }
 
 export function aosHand(d: HandDeps) {
@@ -60,7 +60,7 @@ export function aosHand(d: HandDeps) {
         if (waitingOnQuestion(screen)) return 'NOT SENT: aos has a question open on its screen. Tell him to answer it in Discord, then ask you again.'
         await d.type(handLine(d.dmChannel, request))
         askedAt = now()
-        return 'Handed to aos. Tell him aos has it and will answer in Discord; you can read the answer when he asks.'
+        return 'Handed to aos. Tell him aos has it. Its answer will be read to you as soon as it comes; read it to him then.'
       }
       if (name === 'aos_said') {
         if (!askedAt) return 'NOTHING HANDED: aos_ask has not been called, so aos has no job from you. Tell him plainly you have not passed anything to aos yet, and offer to do it now with aos_ask.'
@@ -69,6 +69,12 @@ export function aosHand(d: HandDeps) {
         return `aos answered: ${msgs.reverse().map((m) => m.text.slice(HAND_MARK.length).trim()).join(' ').slice(0, 1200)}`
       }
       return 'Unknown tool.'
+    },
+    /** A line for aos (not from his voice): only typed when the session is free of open questions. */
+    async notify(text: string): Promise<void> {
+      const screen = d.screen()
+      if (screen === null || waitingOnQuestion(screen)) return
+      await d.type(text.replace(/\s+/g, ' ').slice(0, 600))
     },
   }
 }
