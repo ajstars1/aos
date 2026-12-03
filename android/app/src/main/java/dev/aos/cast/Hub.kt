@@ -52,6 +52,7 @@ object Hub {
     url = prefs.getString("url", "").orEmpty()
     token = prefs.getString("token", "").orEmpty()
     designedVoice = prefs.getBoolean("designedVoice", false)
+    active = prefs.getString("active", null)
     phase = if (configured()) Phase.Idle else Phase.Setup
     mouth = Mouth(c) { main.post { if (phase == Phase.Speaking) idle() } }
   }
@@ -61,18 +62,45 @@ object Hub {
     app?.getSharedPreferences("aos-cast", Context.MODE_PRIVATE)?.edit()?.putBoolean("designedVoice", on)?.apply()
   }
 
+  /** Every bridge address he gave (home Wi-Fi first, then Tailscale), comma or space separated in Settings. */
+  fun addresses(): List<String> = url.split(Regex("[,\\s]+")).map { it.trim().trimEnd('/') }.filter { it.startsWith("http") }.distinct()
+
+  /** The address that answered last; null until one has. */
+  @Volatile var active: String? = null
+  /** False after no address answered: his PC is out of reach (off home Wi-Fi without Tailscale). */
+  @Volatile var reachable = true
+  @Volatile private var checkedAt = 0L
+
+  /** Tries the remembered address, then the others, with a short timeout; keeps the one that answers. */
+  suspend fun reach(force: Boolean = false): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (!force && reachable && active != null && now - checkedAt < 30_000) return@withContext true
+    val all = addresses()
+    val order = listOfNotNull(active?.takeIf { it in all }) + all.filter { it != active }
+    val hit = order.firstOrNull { Bridge.answers(it) }
+    checkedAt = now
+    reachable = hit != null
+    if (hit != null && hit != active) {
+      active = hit
+      app?.getSharedPreferences("aos-cast", Context.MODE_PRIVATE)?.edit()?.putString("active", hit)?.apply()
+    }
+    hit != null
+  }
+
   fun configured() = url.isNotBlank() && token.isNotBlank()
 
   fun save(newUrl: String, newToken: String) {
     url = newUrl.trim().trimEnd('/')
     token = newToken.trim()
+    active = null
+    reachable = true
     app?.getSharedPreferences("aos-cast", Context.MODE_PRIVATE)?.edit()
       ?.putString("url", url)?.putString("token", token)?.apply()
     phase = if (configured()) Phase.Idle else Phase.Setup
     status = "Tap to talk"
   }
 
-  fun bridge() = Bridge(url, token)
+  fun bridge() = Bridge(active?.takeIf { it in addresses() } ?: addresses().firstOrNull() ?: url, token)
 
   fun idle(message: String = "Tap to talk") {
     phase = if (configured()) Phase.Idle else Phase.Setup
@@ -144,7 +172,8 @@ object Hub {
       }
       if (phase == Phase.Thinking) idle("No reply")
     } catch (e: Exception) {
-      if (phase == Phase.Thinking) idle(e.message ?: "Can't reach the bridge")
+      val far = e is java.io.IOException && e !is BridgeException && !reach(force = true)
+      if (phase == Phase.Thinking) idle(if (far) Bridge.UNREACHABLE else e.message ?: "Can't reach the bridge")
     }
     return out
   }

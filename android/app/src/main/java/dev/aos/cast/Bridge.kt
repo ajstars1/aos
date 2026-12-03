@@ -97,6 +97,18 @@ object Wire {
 }
 
 class Bridge(private val baseUrl: String, private val token: String) {
+  companion object {
+    const val UNREACHABLE = "Can't reach your PC: turn on Tailscale"
+
+    /** True when the bridge at [base] answers /health within ~2.5 s. */
+    fun answers(base: String): Boolean = runCatching {
+      val c = URL(base.trimEnd('/') + "/health").openConnection() as HttpURLConnection
+      c.connectTimeout = 1_500
+      c.readTimeout = 1_500
+      try { c.responseCode == 200 } finally { c.disconnect() }
+    }.getOrDefault(false)
+  }
+
   private fun open(path: String): HttpURLConnection {
     val c = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
     c.setRequestProperty("Authorization", "Bearer $token")

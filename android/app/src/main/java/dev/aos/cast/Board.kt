@@ -107,7 +107,7 @@ fun Board() {
         if (reload == 0 && approvals(data).isEmpty()) tab = 1
         break
       } catch (e: Exception) {
-        error = "${e.message ?: "no answer"} (from ${Hub.url}). Retrying…"
+        error = if (!Hub.reach(force = true)) "${Bridge.UNREACHABLE}. Retrying…" else "${e.message ?: "no answer"} (from ${Hub.active ?: Hub.url}). Retrying…"
         kotlinx.coroutines.delay(5_000)
       }
     }

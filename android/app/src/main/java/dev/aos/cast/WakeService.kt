@@ -228,7 +228,7 @@ class WakeService : Service() {
       while (isActive) {
         kotlinx.coroutines.delay(15_000)
         if (!Hub.configured()) continue
-        val box = runCatching { Hub.bridge().inbox(free = phoneFree()) }.getOrNull() ?: continue
+        val box = runCatching { Hub.bridge().inbox(free = phoneFree()) }.getOrNull() ?: run { Hub.reach(force = true); null } ?: continue
         val list = box.approvals
         shownApprovals.retainAll(list.map { it.id }.toSet())
         if (list.any { it.id !in shownApprovals }) withContext(Dispatchers.Main) { popApproval(list) }
@@ -460,8 +460,14 @@ class WakeService : Service() {
 
   private fun mediaPlaying(): Boolean = getSystemService(android.media.AudioManager::class.java).isMusicActive
 
-  private suspend fun liveToken(agent: String? = null): LiveToken? =
-    try { Hub.bridge().live(agent) } catch (e: Exception) { Log.w("aos-wake", "no live token: ${e.message}"); null }
+  private suspend fun liveToken(agent: String? = null): LiveToken? {
+    if (!Hub.reach()) { Log.w("aos-wake", "no bridge address answers"); return null }
+    return try { Hub.bridge().live(agent) } catch (e: Exception) {
+      Log.w("aos-wake", "no live token: ${e.message}")
+      // The remembered address may have just gone away (left home): try the others once.
+      if (e is java.io.IOException && e !is BridgeException && Hub.reach(force = true)) runCatching { Hub.bridge().live(agent) }.getOrNull() else null
+    }
+  }
 
   /** A call came in, with the audio of what was said. Gemini Live when the bridge has a key, else the old way. */
   private suspend fun handle(audio: List<ShortArray>, pending: Deferred<LiveToken?>?) {
@@ -558,6 +564,18 @@ class WakeService : Service() {
       withContext(Dispatchers.Main) {
         Hub.idle(if (why in setOf("quiet", "ended", "closed", "stopped", "not for us")) "Say \"Friday\" or tap" else why)
       }
+      return
+    }
+    if (!Hub.reachable) {
+      // His PC is out of reach: say so plainly instead of going quiet.
+      withContext(Dispatchers.Main) {
+        bubble.state(Bridge.UNREACHABLE)
+        tones.startTone(ToneGenerator.TONE_PROP_NACK, 200)
+        Hub.idle(Bridge.UNREACHABLE)
+        updateNote(Bridge.UNREACHABLE)
+      }
+      delay(3_000)
+      withContext(Dispatchers.Main) { bubble.hide() }
       return
     }
     withContext(Dispatchers.Main) { bubble.hide() }
