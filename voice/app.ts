@@ -38,6 +38,8 @@ export type Deps = {
   aos?: AosCall
   /** Conversation log (Discord), for tracking and testing */
   voiceLog?: VoiceLog
+  /** Where today's conversation memory is kept (0600); none = in memory only */
+  memoryFile?: string
   /** The owner's own aos access for the app's board (adds approval_decide); never handed to a voice */
   owner?: AosCall
 }
@@ -67,7 +69,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
   const hits: number[] = []
   const log = deps.log ?? (() => {})
   const lines = voiceLines()
-  const memory = dayMemory(deps.timeZone)
+  const memory = dayMemory(deps.timeZone, deps.memoryFile)
   // session -> agent, and the half turn waiting for its other half (phone/PC report heard, then said)
   const sessions = new Map<string, { agent: string; heard: string }>()
   const dlog = deps.voiceLog ?? noLog()

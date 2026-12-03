@@ -316,8 +316,11 @@ class WakeService : Service() {
       Hub.phase = Phase.Thinking
       Hub.status = "Connecting"
     }
-    val live = pending?.await() ?: liveToken(Hub.picked)
-    if (live != null) {
+    var next: LiveToken? = pending?.await() ?: liveToken(Hub.picked)
+    var reconnects = 0
+    while (next != null) {
+      val live: LiveToken = next
+      next = null
       withContext(Dispatchers.Main) {
         Hub.agent = live.agent
         Hub.tierLine = "live · ${live.model}"
@@ -375,6 +378,15 @@ class WakeService : Service() {
       val why = try { talk.run(scope) } finally { current = null }
       Log.i("aos-live", "session ${live.agent.id} ended: $why")
       log("end", why)
+      // Gemini ends long sessions (goAway / a dropped socket): carry on in a fresh one, with the same
+      // agent and the turns so far (the bridge hands them over), without closing on him.
+      if ((why.startsWith("Gemini asked to reconnect") || why.startsWith("Gemini closed")) && reconnects < 3) {
+        reconnects++
+        withContext(Dispatchers.Main) { bubble.state("Reconnecting") }
+        delay(1_700) // let the last turn reach the bridge first
+        next = liveToken(live.agent.id)
+        if (next != null) continue
+      }
       withContext(Dispatchers.Main) { bubble.hide() }
       if (Hub.reply.isNotBlank()) updateNote("${live.agent.name}: ${Hub.reply}")
       withContext(Dispatchers.Main) {

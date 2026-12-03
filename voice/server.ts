@@ -93,6 +93,7 @@ const app = createApp({
   aos,
   owner,
   voiceLog,
+  memoryFile: join(homedir(), '.local', 'state', 'aos-voice', 'memory.json'),
   timeZone: tz,
   gemini: studioKey ? makeGemini(studioKey) : undefined,
   log: (l) => process.stdout.write(`${new Date().toISOString()} ${l}\n`),

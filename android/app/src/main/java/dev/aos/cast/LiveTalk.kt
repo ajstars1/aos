@@ -126,6 +126,8 @@ object LiveWire {
  * One conversation. [run] returns when it ends: end_conversation, [quietMs] of nobody talking, the socket closing,
  * or the coroutine being cancelled. Callbacks come on the main thread.
  */
+private const val SPEECH_RMS = 0.015f
+
 class LiveTalk(
   private val live: LiveToken,
   private val prefix: List<ShortArray>,
@@ -139,7 +141,7 @@ class LiveTalk(
   private val tool: suspend (name: String, args: JSONObject) -> String,
   /** Each finished turn: what was heard, what was said (for the log). */
   private val onTurn: (heard: String, said: String) -> Unit = { _, _ -> },
-  private val quietMs: Long = 9_000,
+  private val quietMs: Long = 12_000,
 ) {
   private val io = CoroutineScope(Dispatchers.IO)
   private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(20, TimeUnit.SECONDS).build()
@@ -265,6 +267,8 @@ class LiveTalk(
         if (talking != wasTalking) { wasTalking = talking; withContext(Dispatchers.Main) { onSpeaking(talking) } }
         send(LiveWire.audio(pcmBytes(if (talking) ShortArray(n) else buf, n)))
         if (talking) lastActive = System.currentTimeMillis()
+        // His own voice keeps the conversation open too (transcripts lag, and a long sentence can outlast the timer).
+        if (!talking && rms > SPEECH_RMS) lastActive = System.currentTimeMillis()
         val quiet = System.currentTimeMillis() - lastActive
         if (!talking && quiet > quietMs && System.currentTimeMillis() > holdUntil) done.complete("quiet")
       }

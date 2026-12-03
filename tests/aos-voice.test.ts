@@ -108,3 +108,13 @@ describe('memory between wakes', () => {
     expect(m.recall('operator', new Date('2026-12-03T19:00:00Z'))).toBe('') // past midnight IST
   })
 })
+
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join as pjoin } from 'node:path'
+
+test('memory survives a bridge restart (same day)', () => {
+  const f = pjoin(mkdtempSync(pjoin(tmpdir(), 'mem-')), 'm.json')
+  dayMemory('Asia/Kolkata', f).add('operator', 'about Lucius', 'Shiven’s repo, yes', new Date('2026-12-03T10:20:00Z'))
+  expect(dayMemory('Asia/Kolkata', f).recall('operator', new Date('2026-12-03T10:30:00Z'))).toContain('Lucius')
+})
