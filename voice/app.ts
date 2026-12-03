@@ -18,6 +18,7 @@ import { type AosCall, declarations, runTool } from './aos'
 import { CALLS_OFF_WAYS, PHONE_WAYS, phoneDeclarations } from './phone'
 import { type AosHand, HAND_TOOLS } from './hand'
 import { unbackedClaim } from './claims'
+import { checkins } from './checkin'
 import { type Settings, settingOf } from './settings'
 import { board, closeTask, decide, voiceLines } from './board'
 import { dayMemory } from './memory'
@@ -45,6 +46,8 @@ export type Deps = {
   memoryFile?: string
   /** Friday's direct line to the main aos agent */
   hand?: AosHand
+  /** Stareha's spoken check-ins (local times like "13:30"), handed to a free phone */
+  checkin?: { slots: string[]; file: string }
   /** Phone settings only his tap on an approval turns on */
   settings?: Settings
   /** The owner's own aos access for the app's board (adds approval_decide); never handed to a voice */
@@ -86,6 +89,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
   const hits: number[] = []
   const log = deps.log ?? (() => {})
   const lines = voiceLines()
+  const checkinsFor = deps.checkin ? checkins({ ...deps.checkin, timeZone: deps.timeZone, owner: deps.owner, voice: () => lines.recent() }) : undefined
   const memory = dayMemory(deps.timeZone, deps.memoryFile)
   // session -> agent, and the half turn waiting for its other half (phone/PC report heard, then said)
   const sessions = new Map<string, { agent: string; heard: string; results: string[] }>()
@@ -195,7 +199,10 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
             deps.hand ? deps.hand.unread().catch(() => null) : Promise.resolve(null),
           ])
           if (answer) lines.add(`↩️ aos answer queued for the phone (${answer.agent})`)
-          return json(200, { approvals, answer })
+          // A check-in only goes to a phone that says it is free (screen on, no call, no media, no conversation).
+          const checkin = !answer && url.searchParams.get('free') === '1' && checkinsFor ? await checkinsFor.take().catch(() => null) : null
+          if (checkin) lines.add(`💬 check-in started (${checkin.agent})`)
+          return json(200, { approvals, answer, checkin })
         } catch (e) {
           return json(502, { error: e instanceof Error ? e.message : 'aos_failed' })
         }

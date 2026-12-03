@@ -34,3 +34,14 @@ describe('routing: voices talk, aos works', () => {
     expect(needsAos('how are you')).toBe(false)
   })
 })
+
+import { dueSlot } from '../voice/checkin'
+describe('Stareha check-ins', () => {
+  const at = (iso: string) => new Date(iso)
+  it('is due inside its 2 h window, once a day', () => {
+    expect(dueSlot(at('2026-12-03T15:05:00Z'), 'Asia/Kolkata', ['20:30'], [])).toBe('2026-12-03 20:30') // 20:35 IST
+    expect(dueSlot(at('2026-12-03T15:05:00Z'), 'Asia/Kolkata', ['20:30'], ['2026-12-03 20:30'])).toBeNull()
+    expect(dueSlot(at('2026-12-03T14:55:00Z'), 'Asia/Kolkata', ['20:30'], [])).toBeNull() // 20:25 IST
+    expect(dueSlot(at('2026-12-03T17:05:00Z'), 'Asia/Kolkata', ['20:30'], [])).toBeNull() // 22:35 IST
+  })
+})

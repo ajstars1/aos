@@ -197,6 +197,13 @@ class WakeService : Service() {
     if (msg.startsWith("Calls are on")) t.refresh("calls on") else t.note("Approval #${s.a.id} is approved by his voice. Result: $msg Tell him in one short sentence.")
   }
 
+  /** Free for a check-in: screen on, not in a call, nothing playing, no conversation open. */
+  private fun phoneFree(): Boolean {
+    val am = getSystemService(android.media.AudioManager::class.java)
+    return current == null && getSystemService(android.os.PowerManager::class.java).isInteractive &&
+      am.mode == android.media.AudioManager.MODE_NORMAL && !am.isMusicActive
+  }
+
   @Suppress("DEPRECATION")
   private fun wakeScreen() {
     val pm = getSystemService(android.os.PowerManager::class.java)
@@ -221,7 +228,7 @@ class WakeService : Service() {
       while (isActive) {
         kotlinx.coroutines.delay(15_000)
         if (!Hub.configured()) continue
-        val box = runCatching { Hub.bridge().inbox() }.getOrNull() ?: continue
+        val box = runCatching { Hub.bridge().inbox(free = phoneFree()) }.getOrNull() ?: continue
         val list = box.approvals
         shownApprovals.retainAll(list.map { it.id }.toSet())
         if (list.any { it.id !in shownApprovals }) withContext(Dispatchers.Main) { popApproval(list) }
@@ -231,6 +238,11 @@ class WakeService : Service() {
           val note = "aos answered: $text Read this to him now, briefly, in your own words."
           val t = current
           if (t != null) t.note(note) else { afterStart = note; wakeAgent = box.answerAgent ?: "operator"; wakeScreen(); forceCommand = true }
+        }
+        // Stareha's check-in: only handed out when the phone said it was free.
+        box.checkin?.let { note ->
+          Log.i("aos-live", "check-in from ${box.checkinAgent}")
+          if (current == null) { afterStart = note; wakeAgent = box.checkinAgent ?: "heart"; forceCommand = true }
         }
       }
     }

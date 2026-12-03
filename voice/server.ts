@@ -123,6 +123,8 @@ const app = createApp({
   owner,
   voiceLog,
   hand,
+  // Stareha checks in out loud at these local times (AOS_CHECKIN, e.g. "13:30,20:30"; empty turns it off).
+  checkin: { slots: (process.env.AOS_CHECKIN ?? '13:30,20:30').split(',').map((s) => s.trim()).filter((s) => /^\d{1,2}:\d{2}$/.test(s)), file: join(homedir(), '.local', 'state', 'aos-voice', 'checkins.json') },
   settings: castSettings(join(homedir(), '.config', 'aos', 'cast-settings.json')),
   memoryFile: join(homedir(), '.local', 'state', 'aos-voice', 'memory.json'),
   timeZone: tz,

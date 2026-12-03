@@ -184,16 +184,17 @@ class Bridge(private val baseUrl: String, private val token: String) {
     }
   }
 
-  data class Inbox(val approvals: List<Approval>, val answerAgent: String?, val answer: String?)
+  data class Inbox(val approvals: List<Approval>, val answerAgent: String?, val answer: String?, val checkinAgent: String? = null, val checkin: String? = null)
 
   /** Pending approvals and an unheard aos answer (each answer is returned once). */
-  suspend fun inbox(): Inbox = withContext(Dispatchers.IO) {
-    val c = open("/v1/inbox")
+  suspend fun inbox(free: Boolean = false): Inbox = withContext(Dispatchers.IO) {
+    val c = open(if (free) "/v1/inbox?free=1" else "/v1/inbox")
     try {
       check(c)
       val o = JSONObject(c.inputStream.bufferedReader().readText())
       val a = o.optJSONObject("answer")
-      Inbox(approvals(o), a?.optString("agent"), a?.optString("text")?.takeIf { it.isNotBlank() })
+      val ci = o.optJSONObject("checkin")
+      Inbox(approvals(o), a?.optString("agent"), a?.optString("text")?.takeIf { it.isNotBlank() }, ci?.optString("agent"), ci?.optString("note")?.takeIf { it.isNotBlank() })
     } finally {
       c.disconnect()
     }
