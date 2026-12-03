@@ -36,7 +36,10 @@ import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -127,6 +130,8 @@ object LiveWire {
  * or the coroutine being cancelled. Callbacks come on the main thread.
  */
 private const val SPEECH_RMS = 0.015f
+/** End of a sentence: . ! ? or the Hindi danda, then a space. */
+private val SENTENCE_END = Regex("[.!?\u0964]+[\"')]?\\s")
 
 class LiveTalk(
   private val live: LiveToken,
@@ -147,6 +152,39 @@ class LiveTalk(
 ) {
   /** Replies still being turned into speech by [speak]. */
   private val speaking = java.util.concurrent.atomic.AtomicInteger(0)
+  /** Sentences being spoken, in order: each fetched at once, played as soon as it and those before it are ready. */
+  private val sentences = Channel<Pair<Int, Deferred<ByteArray?>>>(Channel.UNLIMITED)
+  /** How much of this turn's reply has gone to [speak]. */
+  private var spokenTo = 0
+
+  private fun sayPart(text: String) {
+    val t = text.trim()
+    val fn = speak ?: return
+    if (t.isEmpty() || !t.any { it.isLetterOrDigit() }) return
+    speaking.incrementAndGet()
+    val gen = flushes.get()
+    sentences.trySend(gen to io.async { runCatching { fn(t) }.onFailure { Log.w("aos-live", "speak failed: ${it.message}") }.getOrNull() })
+  }
+
+  /** Sends each finished sentence of the reply so far (at least ~25 characters at a time). */
+  private fun sayFinished(reply: String) {
+    var cut = -1
+    for (m in SENTENCE_END.findAll(reply, spokenTo)) if (m.range.last + 1 - spokenTo >= 25) cut = m.range.last + 1
+    if (cut > spokenTo) { sayPart(reply.substring(spokenTo, cut)); spokenTo = cut }
+  }
+
+  private fun startSpeaker() {
+    if (speak != null) io.launch {
+      for ((gen, wav) in sentences) {
+        try {
+          val pcm = wav.await()?.let { pcmOfWav(it, LiveWire.OUT_RATE) }
+          if (pcm != null && gen == flushes.get()) outQueue.put(pcm)
+        } finally {
+          speaking.decrementAndGet()
+        }
+      }
+    }
+  }
 
   private val io = CoroutineScope(Dispatchers.IO)
   private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(20, TimeUnit.SECONDS).build()
@@ -237,6 +275,7 @@ class LiveTalk(
 
   @SuppressLint("MissingPermission") // the wake service checked RECORD_AUDIO
   suspend fun run(scope: CoroutineScope): String {
+    startSpeaker()
     val main = CoroutineScope(Dispatchers.Main)
     ws = http.newWebSocket(Request.Builder().url(LiveWire.url(live.token)).build(), object : WebSocketListener() {
       override fun onMessage(webSocket: WebSocket, text: String) = handle(text, main)
@@ -330,6 +369,7 @@ class LiveTalk(
     if (m.interrupted) {
       flushes.incrementAndGet()
       outQueue.clear()
+      spokenTo = said.length
       track.pause(); track.flush(); track.play()
       framesWritten = (track.playbackHeadPosition.toLong() and 0xffffffffL)
       main.launch { onSpeaking(false) }
@@ -369,6 +409,7 @@ class LiveTalk(
     }
     if (m.said.isNotEmpty()) {
       said.append(m.said)
+      if (speak != null) sayFinished(said.toString())
       val s = said.toString().trim()
       main.launch { onSaid(s) }
     }
@@ -381,19 +422,7 @@ class LiveTalk(
         val h = heard.toString().trim()
         val s = said.toString().trim()
         Log.i("aos-live", "turn $turns heard='$h' said='$s'")
-        if (speak != null) {
-          val gen = flushes.get()
-          speaking.incrementAndGet()
-          io.launch {
-            try {
-              val wav = runCatching { speak.invoke(s) }.onFailure { Log.w("aos-live", "speak failed: ${it.message}") }.getOrNull()
-              val pcm = wav?.let { pcmOfWav(it, LiveWire.OUT_RATE) }
-              if (pcm != null && gen == flushes.get()) outQueue.put(pcm)
-            } finally {
-              speaking.decrementAndGet()
-            }
-          }
-        }
+        if (speak != null) { val r = said.toString(); if (spokenTo < r.length) sayPart(r.substring(spokenTo)) }
         // Report the turn a moment later, with his words as they finally came in (they lag the reply).
         main.launch {
           // His words lag the reply: wait up to 5 s for them before logging "(no words caught)".
@@ -405,6 +434,7 @@ class LiveTalk(
       }
       heard = StringBuilder()
       said = StringBuilder()
+      spokenTo = 0
       if (ending) done.complete("ended")
     }
     for (c in m.calls) {
