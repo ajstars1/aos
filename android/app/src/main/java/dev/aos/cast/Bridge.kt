@@ -184,6 +184,21 @@ class Bridge(private val baseUrl: String, private val token: String) {
     }
   }
 
+  data class Inbox(val approvals: List<Approval>, val answerAgent: String?, val answer: String?)
+
+  /** Pending approvals and an unheard aos answer (each answer is returned once). */
+  suspend fun inbox(): Inbox = withContext(Dispatchers.IO) {
+    val c = open("/v1/inbox")
+    try {
+      check(c)
+      val o = JSONObject(c.inputStream.bufferedReader().readText())
+      val a = o.optJSONObject("answer")
+      Inbox(approvals(o), a?.optString("agent"), a?.optString("text")?.takeIf { it.isNotBlank() })
+    } finally {
+      c.disconnect()
+    }
+  }
+
   /** Pending aos approvals, for the overlay pop-up. */
   suspend fun approvalsPending(): List<Approval> = withContext(Dispatchers.IO) {
     val c = open("/v1/approvals")

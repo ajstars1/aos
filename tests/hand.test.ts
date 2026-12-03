@@ -13,7 +13,7 @@ describe('aos hand-off', () => {
     const { h, typed } = make('> ')
     expect(await h.run('aos_ask', { request: 'turn calls on' }, false)).toContain('Handed to aos')
     expect(typed[0]).toContain('"turn calls on"')
-    expect(typed[0]).toContain('needs his yes in Discord')
+    expect(typed[0]).toContain('never ask him to type yes in Discord')
   })
   it('never hands over typed or test text', async () => {
     const { h, typed } = make('> ')
@@ -54,5 +54,23 @@ describe('claim check: calls setting and asking before looking up', () => {
   it('needs phone_call before "should I place the call now?"', () => {
     expect(unbackedClaim('Should I place the call now?', [])).toContain('phone_call first')
     expect(unbackedClaim('Calling Riya, ok?', ['phone_call {}: NOT CALLED YET. Found Riya. Ask him...'])).toBeNull()
+  })
+})
+
+describe('hand-off survives a restart', () => {
+  it('keeps the pending ask in its file and reads each answer once', async () => {
+    const { mkdtempSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const file = join(mkdtempSync(join(tmpdir(), 'hand-')), 'hand.json')
+    let t = 1000
+    const dm: Array<{ at: number; text: string; bot: boolean }> = []
+    const mk = () => aosHand({ dmChannel: '1', stateFile: file, screen: () => '> ', type: async () => {}, dm: async () => dm, now: () => t })
+    await mk().run('aos_ask', { request: 'send the pdf' }, false, 'operator')
+    dm.push({ at: 5000, text: '↩️ Sent it.', bot: true })
+    t = 6000
+    const after = mk() // a new bridge process
+    expect(await after.unread()).toEqual({ agent: 'operator', text: 'Sent it.' })
+    expect(await after.unread()).toBeNull()
   })
 })

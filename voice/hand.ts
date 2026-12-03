@@ -1,3 +1,6 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+
 // Friday's direct line to the main aos agent (the Claude Code session in tmux "aos-discord", the one
 // Ayush talks to in Discord). aos_ask types his request into that session, tagged as coming from his
 // voice; aos answers in his Discord DM with a "↩️" line, and aos_said reads those answers back.
@@ -14,6 +17,8 @@ export type HandDeps = {
   /** Recent messages in his DM, newest first. */
   dm: () => Promise<Array<{ at: number; text: string; bot: boolean }>>
   dmChannel: string
+  /** Where pending hand-offs are kept across restarts (0600). */
+  stateFile?: string
   now?: () => number
 }
 
@@ -43,14 +48,44 @@ export function waitingOnQuestion(screen: string): boolean {
 
 export function handLine(dmChannel: string, request: string): string {
   const said = request.replace(/\s+/g, ' ').replace(/"/g, "'").trim().slice(0, 500)
-  return `[voice] Ayush, talking to Friday on his phone, asks: "${said}". Treat it as his message in the DM (chat_id ${dmChannel}), with all your usual rules: anything that sends, posts, pays, calls, deletes or turns phone calls back on still needs his yes in Discord first. For a phone setting (calls on or off) raise approval_request with channel "aos-cast", recipient "phone" and a draft whose first line is exactly "SETTING calls=on" (or "SETTING calls=off"); his tap on the phone applies it. Answer in that DM with the reply tool, starting with "${HAND_MARK}", in a few plain sentences Friday can read aloud.`
+  return `[voice] Ayush, talking to Friday on his phone, asks: "${said}". Treat it as his message in the DM (chat_id ${dmChannel}), with all your usual rules: anything that sends, posts, pays, calls, deletes or turns phone calls back on still needs his yes first. He is on his phone, maybe driving: never ask him to type yes in Discord. Raise approval_request instead; it pops up on his phone, where he taps or says yes. For a phone setting (calls on or off) raise approval_request with channel "aos-cast", recipient "phone" and a draft whose first line is exactly "SETTING calls=on" (or "SETTING calls=off"); his tap on the phone applies it. Answer in that DM with the reply tool, starting with "${HAND_MARK}", in a few plain sentences Friday can read aloud.`
 }
+
+type HandState = { askedAt: number; agent: string; readAt: number }
+const KEEP_MS = 12 * 60 * 60_000 // answers to a hand-off are picked up for 12 h
 
 export function aosHand(d: HandDeps) {
   const now = d.now ?? Date.now
-  let askedAt = 0
+  // Kept in a private file so a bridge restart or an app reinstall never drops an answer he is waiting for.
+  const load = (): HandState => {
+    if (!d.stateFile) return mem
+    try {
+      return { ...mem, ...(JSON.parse(readFileSync(d.stateFile, 'utf8')) as Partial<HandState>) }
+    } catch {
+      return mem
+    }
+  }
+  let mem: HandState = { askedAt: 0, agent: 'operator', readAt: 0 }
+  const save = (s: HandState) => {
+    mem = s
+    if (d.stateFile) {
+      mkdirSync(dirname(d.stateFile), { recursive: true })
+      writeFileSync(d.stateFile, JSON.stringify(s), { mode: 0o600 })
+    }
+  }
+  /** aos's ↩️ answers he hasn't heard yet (marked heard when returned). */
+  const unread = async (): Promise<{ agent: string; text: string } | null> => {
+    const s = load()
+    if (!s.askedAt || now() - s.askedAt > KEEP_MS) return null
+    const since = Math.max(s.askedAt, s.readAt)
+    const msgs = (await d.dm()).filter((m) => m.bot && m.at > since && m.text.startsWith(HAND_MARK))
+    if (!msgs.length) return null
+    save({ ...s, readAt: Math.max(...msgs.map((m) => m.at)) })
+    return { agent: s.agent, text: msgs.sort((x, y) => x.at - y.at).map((m) => m.text.slice(HAND_MARK.length).trim()).join(' ').slice(0, 1200) }
+  }
   return {
-    async run(name: string, args: Record<string, unknown>, typed: boolean): Promise<string> {
+    unread,
+    async run(name: string, args: Record<string, unknown>, typed: boolean, agent = 'operator'): Promise<string> {
       if (name === 'aos_ask') {
         if (typed) return 'NOT SENT: only his own voice can hand jobs to aos, not typed or test text.'
         const request = typeof args.request === 'string' ? args.request.trim() : ''
@@ -59,14 +94,16 @@ export function aosHand(d: HandDeps) {
         if (screen === null) return 'NOT SENT: aos is not running on the PC right now. Tell him plainly.'
         if (waitingOnQuestion(screen)) return 'NOT SENT: aos has a question open on its screen. Tell him to answer it in Discord, then ask you again.'
         await d.type(handLine(d.dmChannel, request))
-        askedAt = now()
+        const t = now()
+        save({ askedAt: t, agent, readAt: t })
         return 'Handed to aos. Say only that it is with aos, in a few words, and stop. Its answer will be read to you when it comes.'
       }
       if (name === 'aos_said') {
-        if (!askedAt) return 'NOTHING HANDED: aos_ask has not been called, so aos has no job from you. Tell him plainly you have not passed anything to aos yet, and offer to do it now with aos_ask.'
-        const msgs = (await d.dm()).filter((m) => m.bot && m.at >= askedAt && m.text.startsWith(HAND_MARK))
-        if (!msgs.length) return "aos has the job but has not answered yet. Say exactly that."
-        return `aos answered: ${msgs.reverse().map((m) => m.text.slice(HAND_MARK.length).trim()).join(' ').slice(0, 1200)}`
+        const s = load()
+        if (!s.askedAt) return 'NOTHING HANDED: aos_ask has not been called, so aos has no job from you. Tell him plainly you have not passed anything to aos yet, and offer to do it now with aos_ask.'
+        const u = await unread()
+        if (u) return `aos answered: ${u.text}`
+        return s.readAt > s.askedAt ? 'You already read him aos\'s latest answer; nothing new since.' : 'aos has the job but has not answered yet. Say exactly that.'
       }
       return 'Unknown tool.'
     },

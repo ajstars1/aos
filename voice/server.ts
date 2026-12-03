@@ -92,6 +92,7 @@ if (voiceLog && logChannel) {
   const tmux = (...a: string[]) => Bun.spawnSync(['tmux', ...a], { stdout: 'pipe', stderr: 'pipe' })
   hand = aosHand({
     dmChannel: logChannel,
+    stateFile: join(homedir(), '.local', 'state', 'aos-voice', 'hand.json'),
     screen: () => {
       const r = tmux('capture-pane', '-p', '-t', 'aos-discord')
       return r.exitCode === 0 ? r.stdout.toString() : null

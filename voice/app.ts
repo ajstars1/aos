@@ -187,6 +187,19 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
           return json(502, { error: e instanceof Error ? e.message : 'aos_failed' })
         }
       }
+      // The phone's 15 s check: pending approvals, plus aos answers to a voice hand-off he hasn't heard yet.
+      if (req.method === 'GET' && url.pathname === '/v1/inbox') {
+        try {
+          const [approvals, answer] = await Promise.all([
+            deps.owner ? pendingApprovals(deps.owner).catch(() => []) : Promise.resolve([]),
+            deps.hand ? deps.hand.unread().catch(() => null) : Promise.resolve(null),
+          ])
+          if (answer) lines.add(`↩️ aos answer queued for the phone (${answer.agent})`)
+          return json(200, { approvals, answer })
+        } catch (e) {
+          return json(502, { error: e instanceof Error ? e.message : 'aos_failed' })
+        }
+      }
       if (req.method === 'GET' && url.pathname === '/v1/approvals') {
         if (!deps.owner) return json(503, { error: 'aos_not_connected' })
         try {
@@ -241,7 +254,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const agent = cast.agents.find((a) => a.id === b.data.agent) ?? cast.agents.find((a) => a.role !== 'listener')!
         const hand = deps.hand && agent.permissions.includes('hand_off') && HAND_TOOLS.some((t) => t.name === b.data.name) ? deps.hand : undefined
         const out = hand
-          ? { ok: true as const, text: await hand.run(b.data.name, b.data.args, b.data.typed !== false /* only a live voice session that says typed:false */) }
+          ? { ok: true as const, text: await hand.run(b.data.name, b.data.args, b.data.typed !== false /* only a live voice session that says typed:false */, agent.id) }
           : await runTool(deps.aos, agent.permissions, b.data.name, b.data.args)
         log(`tool ${agent.id} ${b.data.name} ${out.ok ? 'ok' : out.error}`)
         if (b.data.session) {
@@ -279,12 +292,14 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
           nowLine: `The owner's local time (${deps.timeZone}) when this conversation began: ${new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: deps.timeZone }).format(at)}. For the time or date, always count from this; never use UTC or any other zone.`,
         })
         const earlier = memory.recall(agent.id, at)
+        // An aos answer that came while he was away: read it first.
+        const missed = deps.hand && agent.permissions.includes('hand_off') ? await deps.hand.unread().catch(() => null) : null
         const aosTools = deps.aos ? declarations(agent.permissions) : []
         const calls = deps.settings?.get().calls ?? false
         const phone = phoneDeclarations(agent.permissions, b.data.device, calls)
         const handTools = deps.hand && agent.permissions.includes('hand_off') ? [...HAND_TOOLS] : []
         const tools = [...aosTools, ...handTools, ...phone]
-        const instruction = liveInstruction(sys, aosTools.length > 0) + (phone.length ? `\n${PHONE_WAYS}${calls ? '' : `\n${CALLS_OFF_WAYS}`}` : '') + (earlier ? `\n\n${earlier}` : '')
+        const instruction = liveInstruction(sys, aosTools.length > 0) + (phone.length ? `\n${PHONE_WAYS}${calls ? '' : `\n${CALLS_OFF_WAYS}`}` : '') + (earlier ? `\n\n${earlier}` : '') + (missed ? `\n\naos answered his earlier request while he was away. Start this conversation by reading it to him, briefly, in your own words: "${missed.text.replace(/"/g, "'")}"` : '')
         const s = await deps.gemini.liveToken(instruction, agent, at, tools)
         log(`live ${agent.id} ${s.model}`)
         const session = randomBytes(6).toString('hex')
