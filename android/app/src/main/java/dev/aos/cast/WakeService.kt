@@ -47,6 +47,7 @@ class WakeService : Service() {
   companion object {
     private const val ACTION_STOP = "dev.aos.cast.STOP"
     private const val ACTION_LISTEN = "dev.aos.cast.LISTEN"
+    private const val ACTION_ONCE = "dev.aos.cast.ONCE"
     private const val ACTION_ENROL = "dev.aos.cast.ENROL"
     private const val ACTION_FORGET = "dev.aos.cast.FORGET"
     private const val CHANNEL = "listening"
@@ -72,6 +73,11 @@ class WakeService : Service() {
     fun enrol(c: Context) { c.startService(Intent(c, WakeService::class.java).setAction(ACTION_ENROL)) }
     fun forgetVoice(c: Context) { c.startService(Intent(c, WakeService::class.java).setAction(ACTION_FORGET)) }
 
+    /** Tap to talk with always-listen off: one Live conversation (through the bridge relay), then the service stops. */
+    fun talkOnce(c: Context) {
+      c.startForegroundService(Intent(c, WakeService::class.java).setAction(ACTION_ONCE))
+    }
+
     fun listenNow(c: Context) {
       c.startService(Intent(c, WakeService::class.java).setAction(ACTION_LISTEN))
     }
@@ -79,6 +85,9 @@ class WakeService : Service() {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   @Volatile private var forceCommand = false
+  /** Started by a tap with always-listen off: stop after this one conversation. */
+  @Volatile private var once = false
+  private var running = false
   @Volatile private var askText: String? = null
   @Volatile private var current: LiveTalk? = null
   private val bubble: Bubble by lazy { Bubble(this) { current?.stop() ?: bubble.hide() } }
@@ -270,6 +279,11 @@ class WakeService : Service() {
         forceCommand = true
         return START_STICKY
       }
+      ACTION_ONCE -> {
+        forceCommand = true
+        if (!running) once = true
+      }
+      else -> { once = false; Hub.alwaysOn = true }
     }
     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       Hub.status = "Mic permission needed"
@@ -282,11 +296,11 @@ class WakeService : Service() {
     } else {
       startForeground(NOTE_ID, n)
     }
-    if (!Hub.alwaysOn) {
-      Hub.alwaysOn = true
+    if (!running) {
+      running = true
       scope.launch { run() }
     }
-    return START_STICKY
+    return if (once) START_NOT_STICKY else START_STICKY
   }
 
   override fun onDestroy() {
@@ -440,6 +454,7 @@ class WakeService : Service() {
           strongWake = voiceprint.verifies(v, STRICT_MARGIN)
         }
         if (call != null) { if (token != null && spare?.second === token) spare = null; handle(call, token) }
+        if (once) { withContext(Dispatchers.Main) { stopSelf() }; break }
       }
     } finally {
       spotter.close()
@@ -570,10 +585,11 @@ class WakeService : Service() {
     if (!Hub.reachable) {
       // His PC is out of reach: say so plainly instead of going quiet.
       withContext(Dispatchers.Main) {
-        bubble.state(Bridge.UNREACHABLE)
+        val why = Hub.unreachable()
+        bubble.state(why)
         tones.startTone(ToneGenerator.TONE_PROP_NACK, 200)
-        Hub.idle(Bridge.UNREACHABLE)
-        updateNote(Bridge.UNREACHABLE)
+        Hub.idle(why)
+        updateNote(why)
       }
       delay(3_000)
       withContext(Dispatchers.Main) { bubble.hide() }

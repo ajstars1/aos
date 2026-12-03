@@ -29,10 +29,13 @@ class Ears(private val context: Context) {
     onFinal: (String) -> Unit,
     onError: (String) -> Unit,
     onLevel: (Float) -> Unit,
+    plain: Boolean = false,
   ) {
     stop()
+    // The phone's usual recognizer (online when it can); the on-device one only when there is no other,
+    // since it needs a downloaded pack for the language.
     val r =
-      if (onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+      if (!SpeechRecognizer.isRecognitionAvailable(context) && onDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
       else SpeechRecognizer.createSpeechRecognizer(context)
     recognizer = r
     r.setRecognitionListener(object : RecognitionListener {
@@ -49,13 +52,19 @@ class Ears(private val context: Context) {
         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
         if (text.isBlank()) onError("Didn't catch that") else onFinal(text)
       }
-      override fun onError(error: Int) = onError(describe(error))
+      override fun onError(error: Int) {
+        // No pack for that language: try once more with the phone's own default language.
+        if (!plain && (error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE || error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED)) {
+          android.os.Handler(android.os.Looper.getMainLooper()).post { listen(locale, onPartial, onFinal, onError, onLevel, plain = true) }
+          return
+        }
+        onError(describe(error))
+      }
     })
     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-      putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
+      if (!plain) putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
       putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-      putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
       putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
     }
     r.startListening(intent)

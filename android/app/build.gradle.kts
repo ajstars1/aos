@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.android)
@@ -13,6 +15,10 @@ android {
     minSdk = 26
     targetSdk = 35
     versionCode = 3
+    // Bridge addresses every install tries after his own (label=url, comma separated), from local.properties
+    // (aos.bridges), so personal addresses never sit in the repo.
+    val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
+    buildConfigField("String", "DEFAULT_BRIDGES", "\"" + local.getProperty("aos.bridges", "").replace("\"", "") + "\"")
     versionName = "0.3.0"
     // Phones only (Vosk ships native code for every CPU; this keeps the APK small)
     ndk { abiFilters += listOf("arm64-v8a") }

@@ -1,6 +1,7 @@
 package dev.aos.cast
 
 import android.content.Context
+import kotlinx.coroutines.async
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -63,7 +64,23 @@ object Hub {
   }
 
   /** Every bridge address he gave (home Wi-Fi, then WARP, then Tailscale), comma or space separated in Settings. */
-  fun addresses(): List<String> = url.split(Regex("[,\\s]+")).map { it.trim().trimEnd('/') }.filter { it.startsWith("http") }.distinct()
+  fun addresses(): List<String> =
+    (url.split(Regex("[,\\s]+")).map { it.trim().trimEnd('/') }.filter { it.startsWith("http") } + defaults.map { it.second }).distinct()
+
+  /** Built-in addresses (home, WARP, Tailscale), tried after his own, so a fresh or one-address setup still finds the PC. */
+  private val defaults: List<Pair<String, String>> = BuildConfig.DEFAULT_BRIDGES.split(',').mapNotNull { e ->
+    val i = e.indexOf('=')
+    if (i <= 0) null else e.substring(0, i).trim() to e.substring(i + 1).trim().trimEnd('/')
+  }.filter { it.second.startsWith("http") }
+
+  /** A short name for an address: its built-in label, else its host. */
+  fun label(a: String): String = defaults.firstOrNull { it.second == a }?.first ?: a.substringAfter("://").substringBefore('/')
+
+  /** What the last check tried, e.g. "home ✗, WARP ✗, Tailscale ✗". */
+  @Volatile var tried = ""
+
+  /** Shown whenever no address answers: which ones were tried. */
+  fun unreachable(): String = "Can't reach your PC (tried ${tried.ifBlank { addresses().joinToString(", ") { label(it) } }}). Turn on WARP"
 
   /** The address that answered last; null until one has. */
   @Volatile var active: String? = null
@@ -71,13 +88,15 @@ object Hub {
   @Volatile var reachable = true
   @Volatile private var checkedAt = 0L
 
-  /** Tries the remembered address, then the others, with a short timeout; keeps the one that answers. */
+  /** Checks every address at once (4 s each); keeps the remembered one if it answers, else the first that does in order. */
   suspend fun reach(force: Boolean = false): Boolean = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     val now = android.os.SystemClock.elapsedRealtime()
     if (!force && reachable && active != null && now - checkedAt < 30_000) return@withContext true
     val all = addresses()
     val order = listOfNotNull(active?.takeIf { it in all }) + all.filter { it != active }
-    val hit = order.firstOrNull { Bridge.answers(it) }
+    val ok = kotlinx.coroutines.coroutineScope { order.map { a -> async { Bridge.answers(a) } }.map { it.await() } }
+    val hit = order.zip(ok).firstOrNull { it.second }?.first
+    tried = order.zip(ok).joinToString(", ") { (a, up) -> "${label(a)} ${if (up) "✓" else "✗"}" }
     checkedAt = now
     reachable = hit != null
     if (hit != null && hit != active) {
@@ -87,7 +106,7 @@ object Hub {
     hit != null
   }
 
-  fun configured() = url.isNotBlank() && token.isNotBlank()
+  fun configured() = token.isNotBlank() && addresses().isNotEmpty()
 
   fun save(newUrl: String, newToken: String) {
     url = newUrl.trim().trimEnd('/')
@@ -173,7 +192,7 @@ object Hub {
       if (phase == Phase.Thinking) idle("No reply")
     } catch (e: Exception) {
       val far = e is java.io.IOException && e !is BridgeException && !reach(force = true)
-      if (phase == Phase.Thinking) idle(if (far) Bridge.UNREACHABLE else e.message ?: "Can't reach the bridge")
+      if (phase == Phase.Thinking) idle(if (far) unreachable() else e.message ?: "Can't reach the bridge")
     }
     return out
   }

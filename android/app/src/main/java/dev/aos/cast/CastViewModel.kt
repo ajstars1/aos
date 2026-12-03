@@ -45,31 +45,14 @@ class CastViewModel(app: Application) : AndroidViewModel(app) {
       return
     }
     when (Hub.phase) {
-      Phase.Idle -> listen()
+      // The same Live conversation as the wake word, through the bridge relay (never the phone's own recognizer).
+      Phase.Idle -> WakeService.talkOnce(ctx)
       Phase.Setup -> Unit
       else -> {
         stopAll()
         Hub.idle()
       }
     }
-  }
-
-  private fun listen() {
-    if (!ears.available()) {
-      Hub.status = "No speech recognizer on this phone; type below"
-      return
-    }
-    Hub.stopSpeaking()
-    Hub.clearTurn()
-    Hub.phase = Phase.Listening
-    Hub.status = "Listening"
-    ears.listen(
-      locale = "en-IN",
-      onPartial = { Hub.heard = it },
-      onFinal = { send(it) },
-      onError = { Hub.idle(it) },
-      onLevel = { Hub.level = it },
-    )
   }
 
   fun send(text: String) {
