@@ -122,25 +122,30 @@ class WakeService : Service() {
     }
   }
 
-  /** After a hand-off: keep the conversation open and read aos's answer in as soon as it lands (up to 3 min). */
+  /**
+   * After a hand-off: the overlay slides away once the agent has said "it's with aos", and rises again
+   * by itself when aos answers (up to 10 min), with the answer read out. An open conversation just hears it.
+   */
+  private var awaiting: kotlinx.coroutines.Job? = null
   private fun awaitAos(agent: String) {
-    val mine = current ?: return
-    mine.holdUntil = System.currentTimeMillis() + 180_000
-    scope.launch {
-      repeat(36) {
+    current?.finishAfterReply()
+    awaiting?.cancel()
+    awaiting = scope.launch {
+      repeat(120) {
         delay(5_000)
-        if (current !== mine) return@launch
         val said = runCatching { Hub.bridge().tool(agent, "aos_said", JSONObject(), null, false) }.getOrNull() ?: return@repeat
         if (said.startsWith("aos answered:")) {
           Log.i("aos-live", "aos answer arrived")
-          mine.note("$said Read this to him now, briefly, in your own words.")
-          mine.holdUntil = System.currentTimeMillis() + 20_000
+          val note = "$said Read this to him now, briefly, in your own words."
+          val t = current
+          if (t != null) t.note(note) else { afterStart = note; wakeAgent = agent; forceCommand = true }
           return@launch
         }
       }
-      if (current === mine) mine.holdUntil = 0
     }
   }
+  /** The agent a self-started session (aos's answer) talks as. */
+  @Volatile private var wakeAgent: String? = null
 
   @Suppress("DEPRECATION")
   private fun wakeScreen() {
@@ -397,7 +402,7 @@ class WakeService : Service() {
       Hub.phase = Phase.Thinking
       Hub.status = "Connecting"
     }
-    var next: LiveToken? = pending?.await() ?: liveToken(Hub.picked)
+    var next: LiveToken? = pending?.await() ?: liveToken(wakeAgent?.also { wakeAgent = null } ?: Hub.picked)
     var reconnects = 0
     while (next != null) {
       val live: LiveToken = next

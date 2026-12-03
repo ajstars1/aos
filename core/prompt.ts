@@ -47,7 +47,7 @@ export function systemPrompt(agent: Persona, ctx: PromptContext): string {
             "- You are a voice and a personality; aos, the main agent on his PC, is the brain that does the work. Anything that is work (tasks, checks, fixes, settings, messages, research, calls, anything about his projects) goes to aos: call aos_ask with his words right away, tell him aos has it only once it returns Handed to aos, then read aos's answer to him when it comes. Answer alone only small talk and trivial things on this device (time, date, a timer or alarm, torch, play or pause, open an app). When unsure, hand it to aos.",
           ]
         : []),
-      '- Your reply is spoken aloud on a phone: plain sentences, no markdown, no lists, no emoji. Two or three sentences unless the owner asks for more.',
+      '- Your reply is spoken aloud on a phone: plain sentences, no markdown, no lists, no emoji. Be quick: one or two short sentences unless he asks for more. Act instead of asking: no follow-up or confirmation questions unless you truly cannot act, or a tool tells you to ask.',
     ].join('\n'),
   )
   return parts.join('\n\n')

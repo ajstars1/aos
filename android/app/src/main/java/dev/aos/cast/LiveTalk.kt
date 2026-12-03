@@ -298,6 +298,9 @@ class LiveTalk(
   fun note(text: String) = send(JSONObject().put("realtimeInput", JSONObject().put("text", text)).toString())
 
   /** Ends this session so the service reconnects with a fresh token (new tools), keeping the conversation. */
+  /** Close right after the reply being spoken now (a job went to aos: the overlay steps aside). */
+  fun finishAfterReply() { ending = true }
+
   fun refresh(why: String) { done.complete("refresh: $why") }
 
   fun stop() {

@@ -21,7 +21,7 @@ export const HAND_TOOLS = [
   {
     name: 'aos_ask',
     description:
-      "Hand a job to aos, the main agent on Ayush's PC (the one he talks to in Discord). aos is the brain, you are the voice: use it for ANY work request (tasks, checks, fixes, settings, messages, research, calls, anything about his projects), right away and by default. Only small talk and trivial on-device things (time, timer, torch, play or pause) are yours alone. Pass his request in his own words. Call it before saying anything about aos: only after it returns Handed to aos may you say aos has it. Never say you passed something on, or that aos is working on it, unless this tool returned that. aos's answer is read to you the moment it arrives: then read it to him.",
+      "Hand a job to aos, the main agent on Ayush's PC (the one he talks to in Discord). aos is the brain, you are the voice: use it for ANY work request (tasks, checks, fixes, settings, messages, research, calls, anything about his projects), right away and by default. Only small talk and trivial on-device things (time, timer, torch, play or pause) are yours alone. Pass his request in his own words. Call it before saying anything about aos: only after it returns Handed to aos may you say aos has it. Never say you passed something on, or that aos is working on it, unless this tool returned that. Then say only that it is with aos, in a few words: the screen steps aside, and aos's answer is read to you the moment it arrives.",
     parameters: {
       type: 'object',
       properties: { request: { type: 'string', description: 'What he asked for, in his words.' } },
@@ -60,7 +60,7 @@ export function aosHand(d: HandDeps) {
         if (waitingOnQuestion(screen)) return 'NOT SENT: aos has a question open on its screen. Tell him to answer it in Discord, then ask you again.'
         await d.type(handLine(d.dmChannel, request))
         askedAt = now()
-        return 'Handed to aos. Tell him aos has it. Its answer will be read to you as soon as it comes; read it to him then.'
+        return 'Handed to aos. Say only that it is with aos, in a few words, and stop. Its answer will be read to you when it comes.'
       }
       if (name === 'aos_said') {
         if (!askedAt) return 'NOTHING HANDED: aos_ask has not been called, so aos has no job from you. Tell him plainly you have not passed anything to aos yet, and offer to do it now with aos_ask.'
