@@ -238,7 +238,7 @@ class WakeService : Service() {
           if (heardSince < 0 && ring.size > 20) ring.removeFirst() // 2 s before the name
           val final = spotter.acceptWaveForm(chunk, n)
           if (!final) {
-            val early = if (heardSince < 0) WakeLogic.spotPartial(WakeLogic.text(spotter.partialResult, "partial")) else null
+            val early = if (heardSince < 0 && !mediaPlaying()) WakeLogic.spotPartial(WakeLogic.text(spotter.partialResult, "partial")) else null
             if (early != null) {
               heardSince = 0
               tokenFor = early
@@ -249,7 +249,8 @@ class WakeService : Service() {
             continue
           }
           val spotted = WakeLogic.text(spotter.result)
-          val hit = WakeLogic.spot(spotted)
+          // Reels, videos, music on this phone: its own speaker must not wake us. (Tap the orb to talk then.)
+          val hit = WakeLogic.spot(spotted)?.takeIf { !mediaPlaying() || run { Log.i("aos-wake", "ignored '$spotted': media is playing"); false } }
           val words = hit?.second
           Log.i("aos-wake", "spotter='$spotted' calls=${hit?.first}")
           if (hit != null && hit.first != tokenFor) { // the partial guessed another name
@@ -302,6 +303,8 @@ class WakeService : Service() {
     if (s != null && s.first == agent && now - spareAt < 60_000 && !s.second.isCancelled) return s.second
     return scope.async(Dispatchers.IO) { liveToken(agent) }.also { spare = agent to it; spareAt = now }
   }
+
+  private fun mediaPlaying(): Boolean = getSystemService(android.media.AudioManager::class.java).isMusicActive
 
   private suspend fun liveToken(agent: String? = null): LiveToken? =
     try { Hub.bridge().live(agent) } catch (e: Exception) { Log.w("aos-wake", "no live token: ${e.message}"); null }
