@@ -316,7 +316,7 @@ class WakeService : Service() {
       Hub.phase = Phase.Thinking
       Hub.status = "Connecting"
     }
-    val live = pending?.await() ?: liveToken()
+    val live = pending?.await() ?: liveToken(Hub.picked)
     if (live != null) {
       withContext(Dispatchers.Main) {
         Hub.agent = live.agent

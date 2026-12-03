@@ -23,6 +23,8 @@ object Hub {
     private set
   var token by mutableStateOf("")
     private set
+  /** The agent a tap on the orb talks to (chip picked in the app); null = the first one. */
+  var picked by mutableStateOf<String?>(null)
   /** He has taught Friday his voice (wake only for him). */
   var voiceKnown by mutableStateOf(false)
   var phase by mutableStateOf(Phase.Setup)

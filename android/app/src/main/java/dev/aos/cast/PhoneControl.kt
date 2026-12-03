@@ -64,7 +64,11 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
       return "Calling ${p.name}."
     }
     if (c.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "No contacts permission: tell him to allow contacts for aos cast."
-    val hit = findContact(name) ?: return "No contact matches \"$name\". Ask him who he means."
+    // The model sometimes rewrites the name ("Mummy ji" for "mom"): also try his own words.
+    val said = t.heardNow().lowercase().replace(Regex("[^a-z ]"), " ").split(Regex("\\s+"))
+      .filter { it.length >= 2 && it !in setOf("call", "friday", "please", "to", "ko", "karo", "kar", "do", "phone", "can", "you", "the", "hey", "ok", "okay") }
+    val hit = findContact(name) ?: said.firstNotNullOfOrNull { findContact(it) }
+      ?: return "NO MATCH: searched the phone's contacts for \"$name\"${if (said.isNotEmpty()) " and for his words \"${said.joinToString(" ")}\"" else ""}; none found. Say exactly that and ask how the contact is saved."
     pending = Pending(hit.first, hit.second, t.turnCount, SystemClock.elapsedRealtime())
     t.holdUntil = System.currentTimeMillis() + 25_000
     return "NOT CALLED YET. Found ${hit.first}. Ask him exactly \"calling ${hit.first}, ok?\", then stop and wait. Only after he says yes, call phone_call again with confirm true. Never say you are calling before that."

@@ -24,7 +24,7 @@ object WakeLogic {
    */
   val NAMES: Map<String, String> = linkedMapOf(
     "friday" to "operator",
-    "star ha" to "heart", "stair ha" to "heart", "starry ha" to "heart", "star a ha" to "heart", "stereo ha" to "heart", "sarah ha" to "heart",
+    "star ha" to "heart", "stair ha" to "heart", "starry ha" to "heart", "star a ha" to "heart", "stereo ha" to "heart", "sarah ha" to "heart", "star a" to "heart", "stair a" to "heart", "starry" to "heart",
     "egress" to "keeper", "igor" to "keeper", "eager" to "keeper", "ego" to "keeper",
   )
 

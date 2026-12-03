@@ -204,12 +204,12 @@ private fun Talk(
       TextButton(onClick = vm::openSetup) { Text("Settings", color = Dim, fontSize = 12.sp) }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Hub.cast?.agents?.forEach { a -> AgentChip(a, on = Hub.agent?.id == a.id) }
+      Hub.cast?.agents?.forEach { a -> AgentChip(a, on = (Hub.picked ?: Hub.agent?.id) == a.id) { Hub.picked = a.id; Hub.agent = a } }
     }
     Spacer(Modifier.height(10.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       Column(Modifier.weight(1f)) {
-        Text("Always listen for \"Friday\"", color = Fg, fontSize = 14.sp)
+        Text("Always listen: " + (Hub.cast?.agents?.filter { it.id in setOf("operator", "heart", "keeper") }?.joinToString(", ") { it.name } ?: "Friday"), color = Fg, fontSize = 14.sp)
         Text(
           if (Hub.alwaysOn) "On: works from the home screen and with the screen off" else "Off: tap the orb to talk",
           color = Dim, fontSize = 11.sp,
@@ -280,12 +280,13 @@ private fun Talk(
 }
 
 @Composable
-private fun AgentChip(a: Agent, on: Boolean) {
+private fun AgentChip(a: Agent, on: Boolean, onPick: () -> Unit) {
   val c = Color(a.color)
   val bg by animateColorAsState(if (on) c.copy(alpha = 0.18f) else Color.Transparent, label = "chip")
   Row(
     Modifier.clip(RoundedCornerShape(50)).background(bg)
       .border(BorderStroke(1.dp, if (on) c else Line), RoundedCornerShape(50))
+      .clickable(onClick = onPick)
       .padding(horizontal = 11.dp, vertical = 5.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
