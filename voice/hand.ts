@@ -21,7 +21,7 @@ export const HAND_TOOLS = [
   {
     name: 'aos_ask',
     description:
-      "Hand a job to aos, the main agent on Ayush's PC (the one he talks to in Discord). Use it when he asks for something you can't do yourself: change a setting, fix or build something, check something on the PC, turn phone calls back on, anything bigger than your tools. Pass his request in his own words. Then tell him it's with aos and that you can read him the answer when he asks.",
+      "Hand a job to aos, the main agent on Ayush's PC (the one he talks to in Discord). Use it when he asks for something you can't do yourself: change a setting, fix or build something, check something on the PC, turn phone calls back on, anything bigger than your tools. Pass his request in his own words. Call it before saying anything about aos: only after it returns Handed to aos may you say aos has it. Never say you passed something on, or that aos is working on it, unless this tool returned that.",
     parameters: {
       type: 'object',
       properties: { request: { type: 'string', description: 'What he asked for, in his words.' } },
@@ -30,7 +30,7 @@ export const HAND_TOOLS = [
   },
   {
     name: 'aos_said',
-    description: "Read what aos answered (in Discord) since you handed it a job. Use when he asks what aos said or whether it's done. Repeat its answer; never make one up.",
+    description: "Read what aos answered (in Discord) since you handed it a job. Use when he asks what aos said or whether it's done. It does NOT hand anything over: to give aos a job, call aos_ask. Repeat its answer; never make one up.",
     parameters: { type: 'object', properties: {} },
   },
 ] as const
@@ -63,9 +63,9 @@ export function aosHand(d: HandDeps) {
         return 'Handed to aos. Tell him aos has it and will answer in Discord; you can read the answer when he asks.'
       }
       if (name === 'aos_said') {
-        const since = askedAt || now() - 30 * 60_000 // after a bridge restart: the last half hour
-        const msgs = (await d.dm()).filter((m) => m.bot && m.at >= since && m.text.startsWith(HAND_MARK))
-        if (!msgs.length) return 'No answer from aos yet. Tell him it is still working on it.'
+        if (!askedAt) return 'NOTHING HANDED: aos_ask has not been called, so aos has no job from you. Tell him plainly you have not passed anything to aos yet, and offer to do it now with aos_ask.'
+        const msgs = (await d.dm()).filter((m) => m.bot && m.at >= askedAt && m.text.startsWith(HAND_MARK))
+        if (!msgs.length) return "aos has the job but has not answered yet. Say exactly that."
         return `aos answered: ${msgs.reverse().map((m) => m.text.slice(HAND_MARK.length).trim()).join(' ').slice(0, 1200)}`
       }
       return 'Unknown tool.'

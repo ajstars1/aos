@@ -187,7 +187,8 @@ class Bridge(private val baseUrl: String, private val token: String) {
 
   /** One aos tool for a live voice; the bridge checks the agent may use it. */
   /** One line in the Discord conversation log; failures are ignored (logging never breaks a talk). */
-  suspend fun log(session: String, kind: String, text: String) = withContext(Dispatchers.IO) {
+  /** Logs a line; returns the bridge's correction for the agent when it claimed an action no tool backed. */
+  suspend fun log(session: String, kind: String, text: String): String? = withContext(Dispatchers.IO) {
     runCatching {
       val c = open("/v1/log")
       try {
@@ -196,11 +197,11 @@ class Bridge(private val baseUrl: String, private val token: String) {
         c.readTimeout = 8_000
         c.setRequestProperty("Content-Type", "application/json")
         c.outputStream.use { it.write(JSONObject().put("session", session).put("kind", kind).put("text", text.take(1500)).toString().toByteArray()) }
-        c.responseCode
+        if (c.responseCode in 200..299) JSONObject(c.inputStream.bufferedReader().readText()).optString("correct").ifBlank { null } else null
       } finally {
         c.disconnect()
       }
-    }
+    }.getOrNull()
   }
 
   suspend fun tool(agent: String, name: String, args: JSONObject, session: String? = null, typed: Boolean = true): String = withContext(Dispatchers.IO) {

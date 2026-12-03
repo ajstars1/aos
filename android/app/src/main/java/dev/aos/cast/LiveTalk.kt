@@ -294,6 +294,9 @@ class LiveTalk(
   }
 
   /** Ends the conversation now (the floating card was tapped). */
+  /** A note to the model mid-conversation (the bridge's claim-check correction). */
+  fun note(text: String) = send(JSONObject().put("realtimeInput", JSONObject().put("text", text)).toString())
+
   fun stop() {
     done.complete("stopped")
   }

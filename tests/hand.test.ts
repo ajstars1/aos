@@ -32,3 +32,16 @@ describe('aos hand-off', () => {
     expect(await h.run('aos_said', {}, false)).toBe('aos answered: Calls are back on.')
   })
 })
+
+import { unbackedClaim } from '../voice/claims'
+describe('claim check', () => {
+  it('catches "passed it to aos" with no hand-off result', () => {
+    expect(unbackedClaim('Yes, I passed your request to AOS, we are waiting on them.', ['aos_said {}: NOTHING HANDED'])).toContain('CORRECTION')
+    expect(unbackedClaim('Yes, I passed your request to AOS.', ['Handed to aos. Tell him...'])).toBeNull()
+  })
+  it('catches "calling" unless phone_call returned Calling', () => {
+    expect(unbackedClaim('Calling Riya now.', ['phone_call {"name":"riya"}: NOT CALLED YET. Found Riya. ... returns "Calling"'])).toContain('CORRECTION')
+    expect(unbackedClaim('Calling Riya now.', ['tap Call: Calling Riya.'])).toBeNull()
+    expect(unbackedClaim('Alarm set for 7.', [])).toBeNull()
+  })
+})

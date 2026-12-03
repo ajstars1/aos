@@ -373,7 +373,7 @@ class WakeService : Service() {
           }
         },
         // In order (the bridge pairs them into its memory of today's talk).
-        onTurn = { h, s -> if (session != null) scope.launch { runCatching { Hub.bridge().log(session, "heard", h.ifBlank { "(no words caught)" }); Hub.bridge().log(session, "said", s) } } },
+        onTurn = { h, s -> if (session != null) scope.launch { runCatching { Hub.bridge().log(session, "heard", h.ifBlank { "(no words caught)" }); Hub.bridge().log(session, "said", s)?.let { fix -> Log.i("aos-live", "claim check: correction sent"); current?.note(fix) } } } },
       )
       current = talk
       phone.onAsk = { who -> bubble.callCard(who, { val r = phone.tapCall(); log("tool", "tap Call: $r") }, { phone.tapCancel(); log("tool", "tap Cancel") }) }

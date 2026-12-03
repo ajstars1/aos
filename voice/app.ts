@@ -17,6 +17,7 @@ import { type Gemini, liveInstruction } from './gemini'
 import { type AosCall, declarations, runTool } from './aos'
 import { PHONE_WAYS, phoneDeclarations } from './phone'
 import { type AosHand, HAND_TOOLS } from './hand'
+import { unbackedClaim } from './claims'
 import { board, decide, voiceLines } from './board'
 import { dayMemory } from './memory'
 import { noLog, type VoiceLog } from './discord-log'
@@ -74,7 +75,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
   const lines = voiceLines()
   const memory = dayMemory(deps.timeZone, deps.memoryFile)
   // session -> agent, and the half turn waiting for its other half (phone/PC report heard, then said)
-  const sessions = new Map<string, { agent: string; heard: string }>()
+  const sessions = new Map<string, { agent: string; heard: string; results: string[] }>()
   const dlog = deps.voiceLog ?? noLog()
   // Voice turns go to Discord and to the app's log screen.
   const vlog = {
@@ -134,13 +135,21 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         if (!b.success) return json(400, { error: 'bad_request' })
         const sess = sessions.get(b.data.session)
         if (sess && b.data.kind === 'heard') sess.heard = b.data.text
+        // phone tools log "name {args}: result"; keep the result for the claim check
+        if (sess && b.data.kind === 'tool') sess.results.push(b.data.text.replace(/^[^:]*\}: /, ''))
+        let correct: string | null = null
         if (sess && b.data.kind === 'said') {
           memory.add(sess.agent, sess.heard, b.data.text, now())
           sess.heard = ''
+          correct = unbackedClaim(b.data.text, sess.results)
         }
         const icon = { heard: '🗣️', said: '🤖', end: '⏹️', error: '⚠️', tool: '📱' }[b.data.kind]
         vlog.add(b.data.session, `${icon} ${b.data.text}`)
-        return json(200, { ok: true })
+        if (correct) {
+          vlog.add(b.data.session, '⚠️ claimed an action no tool backed: correction sent')
+          log(`claim check ${b.data.session}: unbacked claim`)
+        }
+        return json(200, correct ? { ok: true, correct } : { ok: true })
       }
       if (req.method === 'GET' && url.pathname === '/v1/board') {
         if (!deps.owner) return json(503, { error: 'aos_not_connected' })
@@ -185,7 +194,8 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         log(`tool ${agent.id} ${b.data.name} ${out.ok ? 'ok' : out.error}`)
         if (b.data.session) {
           const shown = Object.entries(b.data.args).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ')
-          vlog.add(b.data.session, `🔧 ${b.data.name}${shown ? ` ${shown}` : ''}: ${out.ok ? 'ok' : out.error}`)
+          vlog.add(b.data.session, `🔧 ${b.data.name}${shown ? ` ${shown}` : ''}: ${out.ok ? out.text.replace(/\s+/g, ' ').slice(0, 140) : out.error}`)
+          if (out.ok) sessions.get(b.data.session)?.results.push(out.text)
         }
         return out.ok ? json(200, { text: out.text }) : json(out.status, { error: out.error })
       }
@@ -225,7 +235,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const s = await deps.gemini.liveToken(instruction, agent, at, tools)
         log(`live ${agent.id} ${s.model}`)
         const session = randomBytes(6).toString('hex')
-        sessions.set(session, { agent: agent.id, heard: '' })
+        sessions.set(session, { agent: agent.id, heard: '', results: [] })
         if (sessions.size > 200) sessions.delete(sessions.keys().next().value!)
         const clock = new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: deps.timeZone }).format(at)
         vlog.start(session, `🎙️ **${agent.name}** · ${b.data.device || 'device'} · ${clock} · ${s.model}${aosTools.length ? ' · aos tools on' : ''}${phone.length ? ' · phone control on' : ''}`)
