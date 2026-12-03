@@ -156,6 +156,8 @@ class LiveTalk(
   private var turns = 0
   /** Finished turns so far, and what he has said in the turn under way (for the phone's call check). */
   val turnCount: Int get() = turns
+  /** Don't close for quiet before this (e.g. while he decides on "calling X, ok?"). */
+  @Volatile var holdUntil = 0L
   fun heardNow(): String = heard.toString()
   @Volatile private var checked = false // was the first thing heard really for us?
 
@@ -253,7 +255,7 @@ class LiveTalk(
         send(LiveWire.audio(pcmBytes(if (talking) ShortArray(n) else buf, n)))
         if (talking) lastActive = System.currentTimeMillis()
         val quiet = System.currentTimeMillis() - lastActive
-        if (!talking && quiet > quietMs) done.complete("quiet")
+        if (!talking && quiet > quietMs && System.currentTimeMillis() > holdUntil) done.complete("quiet")
       }
     }
     val why = try { done.await() } finally {

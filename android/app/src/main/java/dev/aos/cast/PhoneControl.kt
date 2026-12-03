@@ -53,8 +53,8 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
     val p = pending
     if (confirm && p != null && name.isNotBlank()) {
       if (SystemClock.elapsedRealtime() - p.at > 60_000) { pending = null; return "That was too long ago. Ask him again." }
-      if (t.turnCount <= p.turn) return "Not yet: you have to ask him \"calling ${p.name}, ok?\" and wait for his answer."
-      if (!WakeLogic.saidYes(t.heardNow())) return "He did not clearly say yes. Do not call. Ask again or drop it."
+      if (t.turnCount <= p.turn) return "NOT CALLED. He has not answered yet. Do not say you are calling. Ask him \"calling ${p.name}, ok?\", stop talking, and wait for his yes."
+      if (!WakeLogic.saidYes(t.heardNow())) { pending = null; return "NOT CALLED: he did not clearly say yes. Tell him you won't call." }
       if (c.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return "No call permission: tell him to allow calls for aos cast."
       pending = null
       c.startActivity(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", p.number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -64,13 +64,22 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
     if (c.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "No contacts permission: tell him to allow contacts for aos cast."
     val hit = findContact(name) ?: return "No contact matches \"$name\". Ask him who he means."
     pending = Pending(hit.first, hit.second, t.turnCount, SystemClock.elapsedRealtime())
-    return "Found ${hit.first}. Now ask him exactly: \"calling ${hit.first}, ok?\" and call phone_call with confirm true only after he says yes."
+    t.holdUntil = System.currentTimeMillis() + 25_000
+    return "NOT CALLED YET. Found ${hit.first}. Ask him exactly \"calling ${hit.first}, ok?\", then stop and wait. Only after he says yes, call phone_call again with confirm true. Never say you are calling before that."
   }
 
   /** Best contact for a spoken name: exact, then starts with, then contains. Returns name to number. */
   private fun findContact(spoken: String): Pair<String, String>? {
     val q = spoken.trim().lowercase()
     if (q.isEmpty()) return null
+    match(q)?.let { return it }
+    // "Mummy" when the phone has her as "Mom" (and the other way round)
+    val family = FAMILY.firstOrNull { q in it } ?: return null
+    return family.firstNotNullOfOrNull { match(it, loose = false) }
+  }
+
+  /** Exact, then a whole word; with [loose] also starts-with and contains. */
+  private fun match(q: String, loose: Boolean = true): Pair<String, String>? {
     val all = mutableListOf<Pair<String, String>>()
     c.contentResolver.query(
       ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -78,10 +87,17 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
       null, null, null,
     )?.use { cur -> while (cur.moveToNext()) all += (cur.getString(0) ?: "") to (cur.getString(1) ?: "") }
     val named = all.filter { it.first.isNotBlank() && it.second.isNotBlank() }
-    return named.firstOrNull { it.first.lowercase() == q }
-      ?: named.firstOrNull { it.first.lowercase().startsWith(q) }
-      ?: named.firstOrNull { it.first.lowercase().split(' ').any { w -> w == q } }
-      ?: named.firstOrNull { it.first.lowercase().contains(q) }
+    named.firstOrNull { it.first.lowercase() == q }?.let { return it }
+    named.firstOrNull { it.first.lowercase().split(' ').any { w -> w == q } }?.let { return it }
+    if (!loose) return null
+    return named.firstOrNull { it.first.lowercase().startsWith(q) } ?: named.firstOrNull { it.first.lowercase().contains(q) }
+  }
+
+  private companion object {
+    val FAMILY = listOf(
+      listOf("mom", "mummy", "mum", "mumma", "mama", "maa", "ma", "mother", "ammi"),
+      listOf("dad", "papa", "daddy", "father", "pappa", "pitaji", "abbu"),
+    )
   }
 
   private fun media(action: String): String {

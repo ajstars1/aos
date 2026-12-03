@@ -242,7 +242,7 @@ class WakeService : Service() {
             if (early != null) {
               heardSince = 0
               tokenFor = early
-              token = scope.async(Dispatchers.IO) { liveToken(early) } // in parallel with the rest of the sentence
+              token = prefetch(early) // in parallel with the rest of the sentence (reused if fresh)
             } else if (heardSince >= 0 && ++heardSince > 60) {
               call = ring.toList() // 6 s and still talking: go anyway
             }
@@ -253,14 +253,12 @@ class WakeService : Service() {
           val words = hit?.second
           Log.i("aos-wake", "spotter='$spotted' calls=${hit?.first}")
           if (hit != null && hit.first != tokenFor) { // the partial guessed another name
-            token?.cancel()
             tokenFor = hit.first
-            token = scope.async(Dispatchers.IO) { liveToken(hit.first) }
+            token = prefetch(hit.first)
           }
           if (words == null) { // no name, or "[unk] friday": mentioned mid-sentence, not a call
             heardSince = -1
-            token?.cancel()
-            token = null
+            token = null // kept as the spare for a minute
             while (ring.size > 20) ring.removeFirst()
             continue
           }
@@ -273,7 +271,6 @@ class WakeService : Service() {
           val sp = loadSpk()
           val v = sp?.let { Voiceprint.embed(m, it, RATE, WakeLogic.castGrammar(), call) }
           if (voiceprint.enrolling) {
-            token?.cancel()
             val n = if (v != null) voiceprint.addSample(v) else 0
             withContext(Dispatchers.Main) {
               tones.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
@@ -283,16 +280,27 @@ class WakeService : Service() {
             continue
           }
           if (!voiceprint.matches(v)) {
-            token?.cancel()
             Log.i("aos-voice", "not his voice: ignored")
             continue
           }
         }
-        if (call != null) handle(call, token)
+        if (call != null) { if (token != null && spare?.second === token) spare = null; handle(call, token) }
       }
     } finally {
       spotter.close()
     }
+  }
+
+  // One early token per agent, reused for a minute: a run of false "Friday" partials (TV, talk that
+  // only mentions the name) must not mint a new session every few seconds.
+  private var spare: Pair<String, Deferred<LiveToken?>>? = null
+  private var spareAt = 0L
+
+  private fun prefetch(agent: String): Deferred<LiveToken?> {
+    val s = spare
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (s != null && s.first == agent && now - spareAt < 60_000 && !s.second.isCancelled) return s.second
+    return scope.async(Dispatchers.IO) { liveToken(agent) }.also { spare = agent to it; spareAt = now }
   }
 
   private suspend fun liveToken(agent: String? = null): LiveToken? =
@@ -346,16 +354,23 @@ class WakeService : Service() {
         },
         onLevel = { Hub.level = it; bubble.level(it) },
         tool = { name, args ->
+          Log.i("aos-live", "tool $name $args")
           if (phone.handles(name)) {
             val out = withContext(Dispatchers.Main) { runCatching { phone.run(name, args) }.getOrElse { "That failed: ${it.message}" } }
+            Log.i("aos-live", "tool $name -> $out")
             log("tool", "$name $args: $out")
             out
-          } else Hub.bridge().tool(live.agent.id, name, args, session)
+          } else {
+            val out = runCatching { Hub.bridge().tool(live.agent.id, name, args, session) }
+            Log.i("aos-live", "tool $name -> ${out.exceptionOrNull()?.message ?: "ok"}")
+            out.getOrThrow()
+          }
         },
         onTurn = { h, s -> log("heard", h); log("said", s) },
       )
       current = talk
       val why = try { talk.run(scope) } finally { current = null }
+      Log.i("aos-live", "session ${live.agent.id} ended: $why")
       log("end", why)
       withContext(Dispatchers.Main) { bubble.hide() }
       if (Hub.reply.isNotBlank()) updateNote("${live.agent.name}: ${Hub.reply}")

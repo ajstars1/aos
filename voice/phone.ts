@@ -11,7 +11,7 @@ export const PHONE_TOOLS: readonly PhoneTool[] = [
   {
     name: 'phone_call',
     description:
-      'Call one of his contacts. First call it with just the name: the phone finds the contact and tells you who. Ask him out loud "calling <name>, ok?". Only after he says yes, call it again with confirm true. Never confirm on your own.',
+      'Call one of his contacts, in two steps in two different turns. Step 1: call with just the name (no confirm); the phone finds the contact. Then ask him out loud "calling <name>, ok?" and stop talking. Step 2, only in your next turn after he says yes: call again with confirm true. Never send confirm in step 1, and never say you are calling until step 2 answers "Calling".',
     parameters: { type: 'object', properties: { name: { type: 'string' }, confirm: { type: 'boolean' } }, required: ['name'] },
   },
   {
@@ -49,7 +49,8 @@ export const PHONE_TOOLS: readonly PhoneTool[] = [
 /** Live declarations: only for an agent allowed to run the phone, only in a session on the phone. */
 export function phoneDeclarations(permissions: readonly Permission[], device: string | undefined): Array<Record<string, unknown>> {
   if (device !== 'phone' || !permissions.includes('phone')) return []
-  return PHONE_TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters, behavior: 'NON_BLOCKING' }))
+  // Blocking: the voice waits for the phone's answer, so it can't claim a call the phone refused.
+  return PHONE_TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters }))
 }
 
 export const PHONE_WAYS = `You are running on his phone and can work it with your phone_ tools. Placing a call always needs his yes first, every single time, even if he just asked. Say what you did in a few words ("done, alarm at 7").`
