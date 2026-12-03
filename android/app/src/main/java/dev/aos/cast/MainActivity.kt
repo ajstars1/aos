@@ -63,6 +63,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.Animatable
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -145,7 +149,10 @@ class MainActivity : ComponentActivity() {
     if (url.startsWith("http://") || url.startsWith("https://")) vm.save(url, token)
     if (data.getQueryParameter("listen") == "1") toggleAlways(true)
     // Debug builds only: aoscast://setup?ask=... types a question into a Live session (tests without a voice).
-    data.getQueryParameter("ask")?.takeIf { BuildConfig.DEBUG && it.isNotBlank() }?.let { WakeService.ask(this, it) }
+    data.getQueryParameter("ask")?.takeIf { BuildConfig.DEBUG && it.isNotBlank() }?.let {
+      WakeService.ask(this, it)
+      moveTaskToBack(true) // a test call should look like a real one: from wherever the phone was
+    }
   }
 
   private fun orb() {
@@ -161,8 +168,13 @@ private fun Screen(
   canOverlay: () -> Boolean,
   onOverlay: () -> Unit,
 ) {
-  Box(Modifier.fillMaxSize().background(Bg).safeDrawingPadding().imePadding()) {
-    if (Hub.phase == Phase.Setup) Setup(vm) else Talk(vm, onOrb, onAlways, canOverlay, onOverlay)
+  val theme = Hub.agent?.color ?: Hub.cast?.agents?.firstOrNull()?.color ?: 0xff3a7bd5
+  val glowColor by animateColorAsState(Color(theme), tween(600), label = "glow")
+  Box(Modifier.fillMaxSize().background(Bg)) {
+    EdgeGlow(glowColor, Hub.phase, Hub.level)
+    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+      if (Hub.phase == Phase.Setup) Setup(vm) else Talk(vm, onOrb, onAlways, canOverlay, onOverlay)
+    }
   }
 }
 
@@ -175,7 +187,7 @@ private fun Talk(
   canOverlay: () -> Boolean,
   onOverlay: () -> Unit,
 ) {
-  val accent by animateColorAsState(Hub.agent?.let { Color(it.color) } ?: Neutral, tween(450), label = "accent")
+  val accent by animateColorAsState(Color(Hub.agent?.color ?: Hub.cast?.agents?.firstOrNull()?.color ?: 0xff3a7bd5), tween(450), label = "accent")
   Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 16.dp)) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       Text(
@@ -205,7 +217,7 @@ private fun Talk(
     }
     if (Hub.alwaysOn && !canOverlay()) {
       Text(
-        "Allow \"Display over other apps\" so Friday can open this screen when you call her from the home screen",
+        "Allow \"Display over other apps\" so Friday can rise from the edges of any screen when you call him",
         color = Color(0xFFE0A03A), fontSize = 12.sp,
         modifier = Modifier.clickable(onClick = onOverlay).padding(vertical = 6.dp),
       )
@@ -271,41 +283,39 @@ private fun AgentChip(a: Agent, on: Boolean) {
   }
 }
 
-/** The orb reacts: pulses rings while listening (and to your voice level), breathes while thinking, bounces while speaking. */
+/** The orb: a sphere of dots that morphs with the conversation (drift, a wave with your voice, a ring while speaking). */
 @Composable
 private fun Orb(phase: Phase, color: Color, level: Float, onTap: () -> Unit) {
-  val t = rememberInfiniteTransition(label = "orb")
-  val ring by t.animateFloat(0f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "ring")
-  val breathe by t.animateFloat(1f, 0.9f, infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breathe")
-  val talk by t.animateFloat(1f, 1.06f, infiniteRepeatable(tween(320, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "talk")
-  val voice by animateFloatAsState(level, tween(90), label = "level")
-  val scale = when (phase) {
-    Phase.Listening -> 1f + voice * 0.12f
-    Phase.Thinking -> breathe
-    Phase.Speaking -> talk
-    else -> 1f
-  }
-  Box(Modifier.size(230.dp), contentAlignment = Alignment.Center) {
-    if (phase == Phase.Listening) {
-      Canvas(Modifier.fillMaxSize()) {
-        val base = size.minDimension / 2 * 0.66f
-        for (k in 0..1) {
-          val p = (ring + k * 0.5f) % 1f
-          drawCircle(color.copy(alpha = (1f - p) * 0.55f), radius = base + p * base * 0.5f, style = Stroke(width = 3.dp.toPx()))
-        }
-      }
-    }
-    Box(
-      Modifier.size(150.dp).scale(scale).clip(CircleShape)
-        .background(
-          Brush.radialGradient(
-            listOf(lerp(color, Color.White, 0.35f), color, lerp(color, Color.Black, 0.45f)),
-            center = Offset(150f, 120f),
-          ),
-        )
-        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onTap),
-    )
-  }
+  val argb = color.toArgb()
+  AndroidView(
+    factory = { ctx -> DotsView(ctx, sphere = true).apply { rise = 1f } },
+    update = { v ->
+      v.palette = Aura.palette(argb)
+      v.level = if (phase == Phase.Listening) level else 0f
+      v.listen = if (phase == Phase.Listening || phase == Phase.Thinking) 1f else 0f
+      v.speak = if (phase == Phase.Speaking) 1f else 0f
+    },
+    modifier = Modifier.size(280.dp).clip(CircleShape)
+      .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onTap),
+  )
+}
+
+/** The edge glow behind the app: rises in when the screen opens, brighter while talking. */
+@Composable
+private fun EdgeGlow(color: Color, phase: Phase, level: Float) {
+  val rise = remember { Animatable(0f) }
+  LaunchedEffect(Unit) { rise.animateTo(1f, tween(900, easing = FastOutSlowInEasing)) }
+  val argb = color.toArgb()
+  AndroidView(
+    factory = { ctx -> GlowView(ctx) },
+    update = { v ->
+      v.palette = Aura.palette(argb)
+      v.rise = rise.value * (if (phase == Phase.Idle || phase == Phase.Setup) 0.55f else 1f)
+      v.energy = when (phase) { Phase.Speaking -> 0.75f; Phase.Listening -> 0.45f; Phase.Thinking -> 0.5f; else -> 0.2f }
+      v.level = level
+    },
+    modifier = Modifier.fillMaxSize(),
+  )
 }
 
 private fun lerp(a: Color, b: Color, f: Float) = Color(
