@@ -142,6 +142,20 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         return false
       }
 
+      if (req.method === 'POST' && url.pathname === '/v1/timing') {
+        // One conversation's latency marks from the phone (see the app's Timing): into the bridge log.
+        if (limited()) return json(429, { error: 'rate_limited' })
+        let raw: unknown
+        try {
+          raw = await req.json()
+        } catch {
+          return json(400, { error: 'bad_json' })
+        }
+        const b = CrashBody.safeParse(raw)
+        if (!b.success || b.data.text.length > 2000) return json(400, { error: 'bad_request' })
+        log(`phone ${b.data.text.replace(/\s+/g, ' ')}`)
+        return json(200, { ok: true })
+      }
       if (req.method === 'POST' && url.pathname === '/v1/crash') {
         // The phone's crash or caught-failure trace (no adb away from home): into the bridge log, one line each.
         if (limited()) return json(429, { error: 'rate_limited' })
@@ -300,7 +314,9 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         if (url.pathname === '/v1/speak') {
           const b = SpeakBody.safeParse(raw)
           if (!b.success) return json(400, { error: 'bad_request', message: 'text must be 1 to 1500 characters' })
+          const t0 = performance.now()
           const wav = await deps.gemini.speak(b.data.text, pickAgent(b.data.agent))
+          log(`speak ${b.data.agent ?? '-'} ${b.data.text.length} chars ${Math.round(performance.now() - t0)}ms`)
           if (!wav) return json(400, { error: 'nothing_to_say' })
           return new Response(new Blob([new Uint8Array(wav)]), { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } })
         }
@@ -322,8 +338,9 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const handTools = deps.hand && agent.permissions.includes('hand_off') ? [...HAND_TOOLS] : []
         const tools = [...aosTools, ...handTools, ...phone]
         const instruction = liveInstruction(sys, aosTools.length > 0) + (phone.length ? `\n${PHONE_WAYS}${calls ? '' : `\n${CALLS_OFF_WAYS}`}` : '') + (earlier ? `\n\n${earlier}` : '') + (missed ? `\n\naos answered his earlier request while he was away. Start this conversation by reading it to him, briefly, in your own words: "${missed.text.replace(/"/g, "'")}"` : '')
+        const t0 = performance.now()
         const s = await deps.gemini.liveToken(instruction, agent, at, tools)
-        log(`live ${agent.id} ${s.model}`)
+        log(`live ${agent.id} ${s.model} mint ${Math.round(performance.now() - t0)}ms (request ${Math.round(performance.now() - at.getTime())}ms)`)
         const session = randomBytes(6).toString('hex')
         sessions.set(session, { agent: agent.id, heard: '', results: calls ? ['Calls are on now (set when this conversation began).'] : [] })
         if (sessions.size > 200) sessions.delete(sessions.keys().next().value!)

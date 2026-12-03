@@ -182,3 +182,14 @@ describe('phone crash reports', () => {
     expect(logged.some((l) => l.includes('phone crash report') && l.includes('IllegalStateException'))).toBe(true)
   })
 })
+
+describe('phone timing lines', () => {
+  test('land in the bridge log on one line, token required', async () => {
+    const logged: string[] = []
+    const a = app({ log: (l) => logged.push(l) })
+    const send = (body: unknown, token = TOKEN) => a(new Request('http://x/v1/timing', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }))
+    expect((await send({ text: 'x' }, 'wrong-token-0123456789abcdefgh')).status).toBe(401)
+    expect((await send({ text: 'timing operator path=relay\nopen=300' })).status).toBe(200)
+    expect(logged).toContain('phone timing operator path=relay open=300')
+  })
+})

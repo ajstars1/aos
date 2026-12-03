@@ -87,6 +87,8 @@ class WakeService : Service() {
   @Volatile private var forceCommand = false
   /** Started by a tap with always-listen off: stop after this one conversation. */
   @Volatile private var once = false
+  /** When the name was first spotted (for the timing line). */
+  private var wakeAt = 0L
   private var running = false
   @Volatile private var askText: String? = null
   @Volatile private var current: LiveTalk? = null
@@ -396,6 +398,7 @@ class WakeService : Service() {
         while (scope.isActive && call == null) {
           if (forceCommand) {
             forceCommand = false
+            wakeAt = android.os.SystemClock.elapsedRealtime()
             call = emptyList()
             break
           }
@@ -409,6 +412,7 @@ class WakeService : Service() {
             val early = if (heardSince < 0 && !mediaPlaying()) WakeLogic.spotPartial(WakeLogic.text(spotter.partialResult, "partial")) else null
             if (early != null) {
               heardSince = 0
+              wakeAt = android.os.SystemClock.elapsedRealtime()
               tokenFor = early
               token = prefetch(early) // in parallel with the rest of the sentence (reused if fresh)
             } else if (heardSince >= 0 && ++heardSince > 60) {
@@ -431,6 +435,7 @@ class WakeService : Service() {
             while (ring.size > 20) ring.removeFirst()
             continue
           }
+          if (heardSince < 0) wakeAt = android.os.SystemClock.elapsedRealtime()
           call = ring.toList()
         }
         mic.stop()
@@ -491,6 +496,7 @@ class WakeService : Service() {
     val selfStarted = wakeAgent != null
     val byVoice = audio.isNotEmpty()
     val strong = strongWake.also { strongWake = false }
+    val timing = Timing(if (wakeAt > 0) android.os.SystemClock.elapsedRealtime() - wakeAt else 0).also { wakeAt = 0 }
     phone.direct = { !selfStarted && askText == null && (!byVoice || strong) }
     withContext(Dispatchers.Main) {
       tones.startTone(ToneGenerator.TONE_PROP_ACK, 120)
@@ -501,6 +507,7 @@ class WakeService : Service() {
       Hub.status = "Connecting"
     }
     var next: LiveToken? = pending?.await() ?: liveToken(wakeAgent?.also { wakeAgent = null } ?: Hub.picked)
+    timing.mark("token")
     var reconnects = 0
     while (next != null) {
       val live: LiveToken = next
@@ -549,6 +556,7 @@ class WakeService : Service() {
         },
         // In order (the bridge pairs them into its memory of today's talk).
         relay = Hub.bridge().liveRequest(live.token),
+        timing = timing,
         speak = if (Hub.designedVoice) { text -> Hub.bridge().speak(text, live.agent.id) } else null,
         onTurn = { h, s -> scope.launch { current?.let { checkSpoken(it) } }; if (session != null) scope.launch { runCatching { Hub.bridge().log(session, "heard", h.ifBlank { "(no words caught)" }); Hub.bridge().log(session, "said", s)?.let { fix -> Log.i("aos-live", "claim check: correction sent"); current?.note(fix) } } } },
       )
@@ -559,6 +567,9 @@ class WakeService : Service() {
       phone.onAsk = { who -> bubble.callCard(who, { val r = phone.tapCall(); log("tool", "tap Call: $r") }, { phone.tapCancel(); log("tool", "tap Cancel") }) }
       phone.onDone = { bubble.callCardHide() }
       val why = try { talk.run(scope) } finally { current = null }
+      val tl = timing.line(live.agent.id, Hub.designedVoice) + " addr=${Hub.active?.let { Hub.label(it) } ?: "?"}"
+      Log.i("aos-live", tl)
+      scope.launch { runCatching { Hub.bridge().timing(tl) } }
       Log.i("aos-live", "session ${live.agent.id} ended: $why")
       log("end", why)
       // Gemini ends long sessions (goAway / a dropped socket): carry on in a fresh one, with the same

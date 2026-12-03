@@ -257,6 +257,21 @@ class Bridge(private val baseUrl: String, private val token: String) {
     }.getOrNull()
   }
 
+  /** One conversation's latency marks, into the bridge's log. */
+  fun timing(text: String): Boolean = runCatching {
+    val c = open("/v1/timing")
+    try {
+      c.requestMethod = "POST"
+      c.doOutput = true
+      c.readTimeout = 8_000
+      c.setRequestProperty("Content-Type", "application/json")
+      c.outputStream.use { it.write(JSONObject().put("text", text.take(2_000)).toString().toByteArray()) }
+      c.responseCode in 200..299
+    } finally {
+      c.disconnect()
+    }
+  }.getOrDefault(false)
+
   /** A crash report from the phone, into the bridge's log. */
   fun crash(text: String): Boolean = runCatching {
     val c = open("/v1/crash")

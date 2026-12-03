@@ -151,6 +151,8 @@ class LiveTalk(
   private val speak: (suspend (String) -> ByteArray?)? = null,
   /** Gemini Live through the bridge (/v1/live/ws): the phone never needs to reach Google. Direct only if this fails. */
   private val relay: Request? = null,
+  /** Latency marks for this talk (sent to the bridge log at the end). */
+  private val timing: Timing? = null,
 ) {
   /** Replies still being turned into speech by [speak]. */
   private val speaking = java.util.concurrent.atomic.AtomicInteger(0)
@@ -165,7 +167,8 @@ class LiveTalk(
     if (t.isEmpty() || !t.any { it.isLetterOrDigit() }) return
     speaking.incrementAndGet()
     val gen = flushes.get()
-    sentences.trySend(gen to io.async { runCatching { fn(t) }.onFailure { Log.w("aos-live", "speak failed: ${it.message}") }.getOrNull() })
+    timing?.ttsAsk()
+    sentences.trySend(gen to io.async { runCatching { fn(t).also { timing?.ttsGot() } }.onFailure { Log.w("aos-live", "speak failed: ${it.message}") }.getOrNull() })
   }
 
   /** Sends each finished sentence of the reply so far (at least ~25 characters at a time). */
@@ -248,6 +251,7 @@ class LiveTalk(
           if (n <= 0) break
           off += n
           framesWritten += n / 2
+          timing?.played()
         }
       }
     } catch (_: InterruptedException) {
@@ -286,9 +290,10 @@ class LiveTalk(
     startSpeaker()
     val main = CoroutineScope(Dispatchers.Main)
     fun connect(req: Request, viaBridge: Boolean) {
+      timing?.path = if (viaBridge) "relay" else "direct"
       var opened = false
       ws = http.newWebSocket(req, object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) { opened = true }
+        override fun onOpen(webSocket: WebSocket, response: Response) { opened = true; timing?.mark("open") }
         override fun onMessage(webSocket: WebSocket, text: String) = safely(text, main)
         override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = safely(bytes.utf8(), main)
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -337,6 +342,7 @@ class LiveTalk(
         if (talking) lastActive = System.currentTimeMillis()
         // His own voice keeps the conversation open too (transcripts lag, and a long sentence can outlast the timer).
         if (!talking && rms > SPEECH_RMS) {
+          timing?.voice()
           lastActive = System.currentTimeMillis()
           synchronized(voiced) { voiced.add(lastActive to buf.copyOf(n)); while (voiced.size > 200) voiced.removeFirst() }
         }
@@ -396,10 +402,13 @@ class LiveTalk(
   private fun handle(text: String, main: CoroutineScope) {
     val m = LiveWire.parse(text)
     if (m.ready) {
+      timing?.mark("setup")
       val queued = synchronized(waiting) { ready = true; waiting.toList().also { waiting.clear() } }
       for (q in queued) ws?.send(q)
     }
     if (m.audio.isNotEmpty() || m.heard.isNotEmpty() || m.said.isNotEmpty() || m.calls.isNotEmpty()) lastActive = System.currentTimeMillis()
+    if (m.audio.isNotEmpty() && speak == null) timing?.inbound()
+    if (m.said.isNotEmpty() && speak != null) timing?.inbound()
     if (m.interrupted) {
       flushes.incrementAndGet()
       outQueue.clear()
@@ -448,6 +457,7 @@ class LiveTalk(
       main.launch { onSaid(s) }
     }
     if (m.turnComplete) {
+      timing?.turnDone()
       if (said.isNotBlank()) {
         checked = true
         turns++

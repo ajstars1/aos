@@ -50,14 +50,18 @@ export function liveRelay(d: RelayDeps) {
       maxPayloadLength: 4 * 1024 * 1024,
       open(ws: ServerWebSocket<Data>) {
         open++
+        const t0 = performance.now()
+        let first = true
         const up = new WebSocket(upstream(ws.data.access))
         up.binaryType = 'arraybuffer'
         ws.data.up = up
         up.addEventListener('open', () => {
+          log(`live relay: Gemini socket open ${Math.round(performance.now() - t0)}ms`)
           for (const m of ws.data.queue) up.send(m)
           ws.data.queue = []
         })
         up.addEventListener('message', (e) => {
+          if (first) { first = false; log(`live relay: first Gemini message ${Math.round(performance.now() - t0)}ms`) }
           if (!ws.data.closed) ws.send(e.data as string | ArrayBuffer)
         })
         up.addEventListener('close', (e) => {
