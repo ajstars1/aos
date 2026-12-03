@@ -11,7 +11,7 @@ export const PHONE_TOOLS: readonly PhoneTool[] = [
   {
     name: 'phone_call',
     description:
-      'Call one of his contacts, in two steps in two different turns. Step 1: call with just the name (no confirm); the phone finds the contact. Then ask him out loud "calling <name>, ok?" and stop talking. Step 2, only in your next turn after he says yes: call again with confirm true. Never send confirm in step 1, and never say you are calling until step 2 answers "Calling".',
+      'Call one of his contacts, in two steps in two different turns. Step 1: call with the name as he said it (no confirm); the phone finds the contact. Then ask him out loud "calling <name>, ok?" and stop talking. Step 2, only in your next turn after he says yes: call again with confirm true. Never send confirm in step 1, and never say you are calling until step 2 answers "Calling".',
     parameters: { type: 'object', properties: { name: { type: 'string' }, confirm: { type: 'boolean' } }, required: ['name'] },
   },
   {

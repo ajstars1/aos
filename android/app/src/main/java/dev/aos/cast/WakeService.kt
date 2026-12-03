@@ -366,7 +366,8 @@ class WakeService : Service() {
             out.getOrThrow()
           }
         },
-        onTurn = { h, s -> log("heard", h); log("said", s) },
+        // In order (the bridge pairs them into its memory of today's talk).
+        onTurn = { h, s -> if (session != null) scope.launch { runCatching { Hub.bridge().log(session, "heard", h.ifBlank { "(typed)" }); Hub.bridge().log(session, "said", s) } } },
       )
       current = talk
       val why = try { talk.run(scope) } finally { current = null }

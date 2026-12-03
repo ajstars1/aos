@@ -54,7 +54,9 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
     if (confirm && p != null && name.isNotBlank()) {
       if (SystemClock.elapsedRealtime() - p.at > 60_000) { pending = null; return "That was too long ago. Ask him again." }
       if (t.turnCount <= p.turn) return "NOT CALLED. He has not answered yet. Do not say you are calling. Ask him \"calling ${p.name}, ok?\", stop talking, and wait for his yes."
-      if (!WakeLogic.saidYes(t.heardNow())) { pending = null; return "NOT CALLED: he did not clearly say yes. Tell him you won't call." }
+      val answer = t.heardNow()
+      if (answer.isBlank()) return "NOT CALLED. He hasn't answered yet. Say nothing more and wait for him."
+      if (!WakeLogic.saidYes(answer)) { pending = null; return "NOT CALLED: he did not clearly say yes. Tell him you won't call." }
       if (c.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return "No call permission: tell him to allow calls for aos cast."
       pending = null
       c.startActivity(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", p.number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -70,11 +72,12 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
 
   /** Best contact for a spoken name: exact, then starts with, then contains. Returns name to number. */
   private fun findContact(spoken: String): Pair<String, String>? {
-    val q = spoken.trim().lowercase()
+    val q = spoken.trim().lowercase().replace(Regex("[^a-z0-9 ]"), " ").split(Regex("\\s+"))
+      .filter { it.isNotEmpty() && it !in setOf("my", "meri", "mere", "mera", "ji", "jee") }.joinToString(" ")
     if (q.isEmpty()) return null
     match(q)?.let { return it }
-    // "Mummy" when the phone has her as "Mom" (and the other way round)
-    val family = FAMILY.firstOrNull { q in it } ?: return null
+    // "Mummy", "mother", "Mummy ji" when the phone has her as "Mom" (and the other way round)
+    val family = FAMILY.firstOrNull { g -> q.split(' ').any { it in g } } ?: return null
     return family.firstNotNullOfOrNull { match(it, loose = false) }
   }
 
@@ -87,6 +90,7 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
       null, null, null,
     )?.use { cur -> while (cur.moveToNext()) all += (cur.getString(0) ?: "") to (cur.getString(1) ?: "") }
     val named = all.filter { it.first.isNotBlank() && it.second.isNotBlank() }
+    android.util.Log.i("aos-live", "contacts: searching '$q' among ${named.size} numbers")
     named.firstOrNull { it.first.lowercase() == q }?.let { return it }
     named.firstOrNull { it.first.lowercase().split(' ').any { w -> w == q } }?.let { return it }
     if (!loose) return null

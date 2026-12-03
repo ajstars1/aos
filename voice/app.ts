@@ -17,6 +17,7 @@ import { type Gemini, liveInstruction } from './gemini'
 import { type AosCall, declarations, runTool } from './aos'
 import { PHONE_WAYS, phoneDeclarations } from './phone'
 import { board, decide, voiceLines } from './board'
+import { dayMemory } from './memory'
 import { noLog, type VoiceLog } from './discord-log'
 
 export type Deps = {
@@ -66,6 +67,9 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
   const hits: number[] = []
   const log = deps.log ?? (() => {})
   const lines = voiceLines()
+  const memory = dayMemory(deps.timeZone)
+  // session -> agent, and the half turn waiting for its other half (phone/PC report heard, then said)
+  const sessions = new Map<string, { agent: string; heard: string }>()
   const dlog = deps.voiceLog ?? noLog()
   // Voice turns go to Discord and to the app's log screen.
   const vlog = {
@@ -123,6 +127,12 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         }
         const b = LogBody.safeParse(raw)
         if (!b.success) return json(400, { error: 'bad_request' })
+        const sess = sessions.get(b.data.session)
+        if (sess && b.data.kind === 'heard') sess.heard = b.data.text
+        if (sess && b.data.kind === 'said') {
+          memory.add(sess.agent, sess.heard, b.data.text, now())
+          sess.heard = ''
+        }
         const icon = { heard: '🗣️', said: '🤖', end: '⏹️', error: '⚠️', tool: '📱' }[b.data.kind]
         vlog.add(b.data.session, `${icon} ${b.data.text}`)
         return json(200, { ok: true })
@@ -198,13 +208,16 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
           agenda: agent.permissions.includes('read_agenda') && deps.agenda ? await deps.agenda() : undefined,
           nowLine: `The owner's local time (${deps.timeZone}) when this conversation began: ${new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: deps.timeZone }).format(at)}. For the time or date, always count from this; never use UTC or any other zone.`,
         })
+        const earlier = memory.recall(agent.id, at)
         const aosTools = deps.aos ? declarations(agent.permissions) : []
         const phone = phoneDeclarations(agent.permissions, b.data.device)
         const tools = [...aosTools, ...phone]
-        const instruction = liveInstruction(sys, aosTools.length > 0) + (phone.length ? `\n${PHONE_WAYS}` : '')
+        const instruction = liveInstruction(sys, aosTools.length > 0) + (phone.length ? `\n${PHONE_WAYS}` : '') + (earlier ? `\n\n${earlier}` : '')
         const s = await deps.gemini.liveToken(instruction, agent, at, tools)
         log(`live ${agent.id} ${s.model}`)
         const session = randomBytes(6).toString('hex')
+        sessions.set(session, { agent: agent.id, heard: '' })
+        if (sessions.size > 200) sessions.delete(sessions.keys().next().value!)
         const clock = new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: deps.timeZone }).format(at)
         vlog.start(session, `🎙️ **${agent.name}** · ${b.data.device || 'device'} · ${clock} · ${s.model}${aosTools.length ? ' · aos tools on' : ''}${phone.length ? ' · phone control on' : ''}`)
         return json(200, { ...s, agent: publicAgent(agent), session })
@@ -265,8 +278,10 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
                     : choice.provider === 'stub'
                       ? deps.providers.stub
                       : deps.providers.claude
-                const out = await provider(choice, sys, r.text)
+                const earlier = memory.recall(r.agent.id, at)
+                const out = await provider(choice, earlier ? `${sys}\n\n${earlier}` : sys, r.text)
                 text = out.text
+                memory.add(r.agent.id, r.text, text, at)
                 costUsd = out.costUsd
                 ms = out.ms
                 deps.spend.add(at, costUsd)

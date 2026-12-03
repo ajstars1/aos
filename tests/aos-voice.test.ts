@@ -95,3 +95,15 @@ describe('approvals from the app', () => {
     await expect(mcpCaller('http://x', 't')('approval_decide', { id: 1 })).rejects.toThrow('tool not allowed')
   })
 })
+
+import { dayMemory } from '../voice/memory'
+
+describe('memory between wakes', () => {
+  test('keeps today per agent, forgets at the next local day', () => {
+    const m = dayMemory('Asia/Kolkata')
+    m.add('operator', 'call Mom', 'Calling Mom, ok?', new Date('2026-12-03T09:40:00Z'))
+    expect(m.recall('operator', new Date('2026-12-03T10:00:00Z'))).toContain('call Mom')
+    expect(m.recall('heart', new Date('2026-12-03T10:00:00Z'))).toBe('')
+    expect(m.recall('operator', new Date('2026-12-03T19:00:00Z'))).toBe('') // past midnight IST
+  })
+})
