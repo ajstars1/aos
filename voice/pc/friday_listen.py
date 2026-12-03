@@ -267,7 +267,8 @@ def ask_bridge(text: str) -> tuple[str, str, str]:
 LIVE_URL = ("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha."
             "GenerativeService.BidiGenerateContentConstrained?access_token=")
 END_TOOL = "end_conversation"
-BARGE_IN_RMS = float(os.environ.get("AOS_BARGE_IN_RMS", "0.12"))
+# Cutting in by voice while Friday talks: off by default (the Chu2 headset mic hears her at up to 0.27 rms).
+BARGE_IN_RMS = float(os.environ.get("AOS_BARGE_IN_RMS", "9"))
 
 
 def bridge_post(path: str, body: dict, timeout: float = 20) -> tuple[int, bytes]:
@@ -282,39 +283,80 @@ def bridge_post(path: str, body: dict, timeout: float = 20) -> tuple[int, bytes]
 
 
 class Player:
-    """24 kHz PCM out through pw-play; restartable so an interruption cuts the voice at once."""
+    """24 kHz PCM out through pw-play, one process per answer.
+
+    The process ends only when its audio has really played out (USB wake-up and buffering included), so
+    "still playing" comes from the process, not from a clock. About 0.3 s is buffered before it starts,
+    so a slow first chunk doesn't make the voice stutter."""
+
+    PREROLL = 24000 * 2 * 3 // 10  # 0.3 s
 
     def __init__(self) -> None:
         self.proc: subprocess.Popen[bytes] | None = None
+        self.pending = bytearray()
         self.until = 0.0
+        self.lock = threading.Lock()
+
+    def _start(self) -> None:
+        self.proc = subprocess.Popen(["pw-play", "--raw", "--rate", "24000", "--channels", "1", "--format", "s16",
+                                      "--latency", "100ms", "-"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def _feed(self, pcm: bytes) -> None:
+        try:
+            assert self.proc and self.proc.stdin
+            self.proc.stdin.write(pcm)
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError):
+            self.proc = None
 
     def write(self, pcm: bytes) -> None:
         if os.environ.get("AOS_MUTE") == "1":
             return
-        if self.proc is None or self.proc.poll() is not None:
-            self.proc = subprocess.Popen(["pw-play", "--raw", "--rate", "24000", "--channels", "1", "--format", "s16", "-"],
-                                         stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        self.until = max(self.until, time.time()) + len(pcm) / 48000
-        try:
-            assert self.proc.stdin
-            self.proc.stdin.write(pcm)
-            self.proc.stdin.flush()
-        except BrokenPipeError:
-            self.proc = None
+        with self.lock:
+            self.until = max(self.until, time.time()) + len(pcm) / 48000
+            if self.proc is None or self.proc.poll() is not None or self.proc.stdin is None or self.proc.stdin.closed:
+                self.pending += pcm
+                if len(self.pending) < self.PREROLL:
+                    return
+                self._start()
+                pcm, self.pending = bytes(self.pending), bytearray()
+        self._feed(pcm)
 
-    def cut(self) -> None:
-        if self.proc and self.proc.poll() is None:
-            self.proc.kill()
-        self.proc = None
-        self.until = 0.0
-
-    def close(self) -> None:
-        if self.proc and self.proc.stdin:
+    def finish(self) -> None:
+        """End of an answer: whatever is buffered plays, then the process exits by itself."""
+        with self.lock:
+            if self.pending:
+                if self.proc is None or self.proc.poll() is not None:
+                    self._start()
+                pending, self.pending = bytes(self.pending), bytearray()
+            else:
+                pending = b""
+        if pending:
+            self._feed(pending)
+        if self.proc and self.proc.stdin and not self.proc.stdin.closed:
             try:
                 self.proc.stdin.close()
             except BrokenPipeError:
                 pass
-            self.proc.wait(timeout=30)
+
+    def playing(self) -> bool:
+        return bool(self.pending) or (self.proc is not None and self.proc.poll() is None) or time.time() < self.until
+
+    def cut(self) -> None:
+        with self.lock:
+            self.pending = bytearray()
+            if self.proc and self.proc.poll() is None:
+                self.proc.kill()
+            self.proc = None
+            self.until = 0.0
+
+    def close(self) -> None:
+        self.finish()
+        if self.proc:
+            try:
+                self.proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
         self.proc = None
 
 
@@ -323,11 +365,18 @@ def live_talk(mic: "Mic", prefix: list[bytes], rx: re.Pattern[str], quiet_s: flo
     from websockets.sync.client import connect  # in the venv
     warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-    code, body = bridge_post("/v1/live", {})
+    code, body = bridge_post("/v1/live", {"device": "pc"})
     if code != 200:
         return "no_live" if code == 503 else f"live token failed: {code}"
     live = json.loads(body)
     agent = live["agent"]
+    session = live.get("session")
+
+    def vlog(kind: str, text: str) -> None:
+        """One line in the Discord conversation log (in the background; never slows the talk)."""
+        if session and text.strip():
+            threading.Thread(target=bridge_post, args=("/v1/log", {"session": session, "kind": kind, "text": text.strip()[:1500]}, 8),
+                             daemon=True).start()
     player = Player()
     state = {"last": time.time(), "end": "", "ending": False, "checked": False, "heard": "", "said": "", "ready": False}
     held: list[bytes] = []  # mic audio until the session is ready, after the pre-roll
@@ -339,7 +388,8 @@ def live_talk(mic: "Mic", prefix: list[bytes], rx: re.Pattern[str], quiet_s: flo
         return json.dumps({"realtimeInput": {"audio": {"data": base64.b64encode(pcm).decode(), "mimeType": "audio/pcm;rate=16000"}}})
 
     def run_tool(call: dict) -> None:
-        c, b = bridge_post("/v1/tool", {"agent": agent["id"], "name": call.get("name"), "args": call.get("args") or {}})
+        c, b = bridge_post("/v1/tool", {"agent": agent["id"], "name": call.get("name"), "args": call.get("args") or {},
+                                        **({"session": session} if session else {})})
         j = json.loads(b or b"{}")
         resp = {"output": j.get("text", "")} if c == 200 else {"error": j.get("error", f"bridge said {c}")}
         resp["scheduling"] = "WHEN_IDLE"
@@ -385,6 +435,11 @@ def live_talk(mic: "Mic", prefix: list[bytes], rx: re.Pattern[str], quiet_s: flo
                 if said:
                     state["said"] += said
                 if sc.get("turnComplete"):
+                    player.finish()
+                    if state["heard"].strip():
+                        vlog("heard", state["heard"])
+                    if state["said"].strip():
+                        vlog("said", state["said"])
                     if state["said"].strip():
                         state["checked"] = True  # it answered, so the call was for us
                         log(f"heard {state['heard'].strip()!r} -> {agent['name']}: {state['said'].strip()!r}")
@@ -406,15 +461,17 @@ def live_talk(mic: "Mic", prefix: list[bytes], rx: re.Pattern[str], quiet_s: flo
             state["end"] = state["end"] or f"socket: {e}"
         state["end"] = state["end"] or "closed"
 
+    guard_end = 0.0
     t = threading.Thread(target=receive, daemon=True)
     t.start()
     try:
         while not state["end"]:
             c = mic.read(timeout=0.2)
             if c is not None:
-                # Echo guard: while Friday talks (and 0.5 s after), Gemini gets silence unless you are clearly
-                # louder than the leak from the earphones or a phone nearby, so it never answers itself.
-                if time.time() < player.until + 0.5 and rms(c) < BARGE_IN_RMS:
+                # Echo guard: while Friday talks (and 0.8 s after), Gemini gets silence, so it never answers itself.
+                if player.playing():
+                    guard_end = time.time() + 0.8
+                if (player.playing() or time.time() < guard_end) and rms(c) < BARGE_IN_RMS:
                     c = bytes(len(c))
                 try:
                     with lock:
@@ -426,18 +483,22 @@ def live_talk(mic: "Mic", prefix: list[bytes], rx: re.Pattern[str], quiet_s: flo
                     break
             with lock:
                 quiet = time.time() - state["last"]
-            if quiet > quiet_s and time.time() > player.until:
+            if player.playing():
+                with lock:
+                    state["last"] = time.time()  # her talking is not silence
+            if quiet > quiet_s and not player.playing():
                 state["end"] = "quiet"
-            if state["ending"] and quiet > 3 and time.time() > player.until:
+            if state["ending"] and quiet > 3 and not player.playing():
                 state["end"] = "ended"
     finally:
-        while time.time() < player.until and not state["end"].startswith("not for us"):
-            time.sleep(0.1)
+        if state["end"].startswith("not for us"):
+            player.cut()
         try:
             ws.close()
         except Exception:  # noqa: BLE001
             pass
         player.close()
+    vlog("end", state["end"])
     return state["end"]
 
 

@@ -20,6 +20,7 @@ import { dirname, join, resolve } from 'node:path'
 import { loadCast } from '../core/cast'
 import { type AgendaSource, mcpAgenda } from './agenda'
 import { type AosCall, mcpCaller } from './aos'
+import { discordLog, type VoiceLog } from './discord-log'
 import { createApp } from './app'
 import { claudeProvider, geminiProvider, stubProvider } from './providers'
 import { fileSpend } from './spend'
@@ -69,6 +70,16 @@ if (process.env.AOS_AGENDA_ENV) {
   }
 }
 
+// Conversation log on Discord: the aos bot's token (same file the desk hooks use) and one channel.
+//   AOS_VOICE_LOG_CHANNEL  Discord channel id (empty = off); AOS_DISCORD_ENV  file with DISCORD_BOT_TOKEN
+let voiceLog: VoiceLog | undefined
+const logChannel = process.env.AOS_VOICE_LOG_CHANNEL?.trim()
+if (logChannel && /^\d{17,20}$/.test(logChannel)) {
+  const botEnv = process.env.AOS_DISCORD_ENV || join(homedir(), '.claude/channels/discord/.env')
+  const botToken = existsSync(botEnv) ? envFile(botEnv).DISCORD_BOT_TOKEN : undefined
+  if (botToken) voiceLog = discordLog(botToken, logChannel)
+}
+
 const first = loadCast(flavorDir, personalDir) // fail at start on a broken flavor
 const app = createApp({
   token: token(),
@@ -78,6 +89,7 @@ const app = createApp({
   spend: fileSpend(join(homedir(), '.local', 'state', 'aos-voice', 'spend.json'), tz),
   agenda,
   aos,
+  voiceLog,
   timeZone: tz,
   gemini: studioKey ? makeGemini(studioKey) : undefined,
   log: (l) => process.stdout.write(`${new Date().toISOString()} ${l}\n`),
@@ -94,6 +106,7 @@ process.stdout.write(
     `models: ${stub ? 'stub (no calls)' : gemini ? 'Gemini Flash + Claude' : 'Claude (haiku / sonnet / opus)'}; budget $${first.dailyBudgetUsd}/day`,
     `agenda: ${agenda ? 'read-only from aos' : 'off'}; live tools: ${aos ? 'buddy-level aos access' : 'off (set AOS_AGENDA_ENV)'}`,
     `gemini voice + live: ${studioKey ? 'on' : 'off (set GEMINI_STUDIO_KEY)'}`,
+    `discord log: ${voiceLog ? `on (channel ${logChannel})` : 'off (set AOS_VOICE_LOG_CHANNEL)'}`,
     `personal persona files: ${personalDir}`,
     `token: ${join(cfg, 'voice-token')} (or AOS_VOICE_TOKEN)`,
     ...first.warnings.map((w) => `warning: ${w}`),

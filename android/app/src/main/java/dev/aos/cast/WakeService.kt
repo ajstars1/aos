@@ -71,6 +71,8 @@ class WakeService : Service() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   @Volatile private var forceCommand = false
   @Volatile private var askText: String? = null
+  @Volatile private var current: LiveTalk? = null
+  private val bubble by lazy { Bubble(this) { current?.stop() } }
   private var model: Model? = null
   private val tones by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }
 
@@ -115,6 +117,8 @@ class WakeService : Service() {
 
   override fun onDestroy() {
     Hub.alwaysOn = false
+    current?.stop()
+    bubble.hide()
     scope.cancel()
     model?.close()
     tones.release()
@@ -237,7 +241,8 @@ class WakeService : Service() {
   private suspend fun handle(audio: List<ShortArray>, pending: Deferred<LiveToken?>?) {
     withContext(Dispatchers.Main) {
       tones.startTone(ToneGenerator.TONE_PROP_ACK, 120)
-      showScreen()
+      bubble.show(Hub.agent?.name ?: "Friday", Hub.agent?.color ?: 0xff3a7bd5)
+      bubble.state("Connecting")
       Hub.clearTurn()
       Hub.phase = Phase.Thinking
       Hub.status = "Connecting"
@@ -251,24 +256,35 @@ class WakeService : Service() {
         Hub.status = "${live.agent.name} is listening"
       }
       val ask = askText.also { askText = null }
-      val why = LiveTalk(
+      bubble.show(live.agent.name, live.agent.color)
+      bubble.state("Listening")
+      val session = live.session
+      val log: (String, String) -> Unit = { kind, text -> if (session != null && text.isNotBlank()) scope.launch { Hub.bridge().log(session, kind, text) } }
+      val talk = LiveTalk(
         live, audio,
         ask = ask,
-        onHeard = { Hub.heard = it },
-        onSaid = { Hub.reply = it },
+        onHeard = { Hub.heard = it; bubble.heard(it) },
+        onSaid = { Hub.reply = it; bubble.said(it) },
         onSpeaking = { on ->
+          bubble.speaking(on)
           Hub.phase = if (on) Phase.Speaking else Phase.Listening
           Hub.status = if (on) "${live.agent.name} is speaking" else "${live.agent.name} is listening"
         },
-        onLevel = { Hub.level = it },
-        tool = { name, args -> Hub.bridge().tool(live.agent.id, name, args) },
-      ).run(scope)
+        onLevel = { Hub.level = it; bubble.level(it) },
+        tool = { name, args -> Hub.bridge().tool(live.agent.id, name, args, session) },
+        onTurn = { h, s -> log("heard", h); log("said", s) },
+      )
+      current = talk
+      val why = try { talk.run(scope) } finally { current = null }
+      log("end", why)
+      withContext(Dispatchers.Main) { bubble.hide() }
       if (Hub.reply.isNotBlank()) updateNote("${live.agent.name}: ${Hub.reply}")
       withContext(Dispatchers.Main) {
-        Hub.idle(if (why == "quiet" || why == "ended" || why == "closed") "Say \"Friday\" or tap" else why)
+        Hub.idle(if (why in setOf("quiet", "ended", "closed", "stopped", "not for us")) "Say \"Friday\" or tap" else why)
       }
       return
     }
+    withContext(Dispatchers.Main) { bubble.hide() }
     // No Gemini key on the bridge: the phone's own recognizer for the words, then the bridge.
     delay(200)
     val text = withContext(Dispatchers.Main) { listenOnce() }.orEmpty()
@@ -304,12 +320,5 @@ class WakeService : Service() {
     cont.invokeOnCancellation { ears.stop() }
   }
 
-  /** Bring the reacting screen up, also from the home screen or over the lock screen. */
-  private fun showScreen() {
-    if (!Settings.canDrawOverlays(this)) return // Android blocks it without "Display over other apps"
-    startActivity(
-      Intent(this, MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-    )
-  }
+
 }

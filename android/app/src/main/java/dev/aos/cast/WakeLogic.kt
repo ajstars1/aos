@@ -43,4 +43,11 @@ object WakeLogic {
     // Otherwise the small model spelled it as something else: the wake phrase took the first words.
     return w.drop(wakeWords).joinToString(" ")
   }
+
+  /** Gemini's transcript of the first words: does it call us (the name in the first three words)? */
+  fun addressed(transcript: String, wake: String): Boolean {
+    val w = transcript.lowercase().replace(Regex("[^a-z' ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }.take(4)
+    if (w.any { it == wake || it == "${wake}s" || it == "$wake's" }) return true
+    return wake == "friday" && w.windowed(2).any { (a, b) -> a in setOf("fri", "fry", "fried") && b == "day" }
+  }
 }

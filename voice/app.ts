@@ -3,7 +3,7 @@
 // agent and a model tier, then streams two NDJSON lines back: the route at
 // once (so the GUI can show who is answering), then the reply.
 
-import { timingSafeEqual } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import { type Cast } from '../core/cast'
 import { type ProviderSetup, modelFor } from '../core/models'
@@ -15,6 +15,7 @@ import type { SpendBook } from './spend'
 import { PAGE_HTML } from './page'
 import { type Gemini, liveInstruction } from './gemini'
 import { type AosCall, declarations, runTool } from './aos'
+import { noLog, type VoiceLog } from './discord-log'
 
 export type Deps = {
   token: string
@@ -32,12 +33,17 @@ export type Deps = {
   gemini?: Gemini
   /** aos tools for live voices (buddy-level access), when AOS_AGENDA_ENV points at the aos MCP */
   aos?: AosCall
+  /** Conversation log (Discord), for tracking and testing */
+  voiceLog?: VoiceLog
 }
 
 const TurnBody = z.object({ text: z.string().trim().min(1).max(1000) })
 const SpeakBody = z.object({ text: z.string().trim().min(1).max(1500), agent: z.string().max(32).optional() })
-const LiveBody = z.object({ agent: z.string().max(32).optional() })
-const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}) })
+const Device = z.string().trim().max(24).regex(/^[\w .-]*$/).optional()
+const LiveBody = z.object({ agent: z.string().max(32).optional(), device: Device })
+const Session = z.string().regex(/^[a-f0-9]{12}$/)
+const LogBody = z.object({ session: Session, kind: z.enum(['heard', 'said', 'end', 'error']), text: z.string().max(1500) })
+const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}), session: Session.optional() })
 
 function safeEqual(a: string, b: string): boolean {
   const x = Buffer.from(a)
@@ -54,6 +60,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
   const limit = deps.rateLimit ?? 30
   const hits: number[] = []
   const log = deps.log ?? (() => {})
+  const vlog = deps.voiceLog ?? noLog()
 
   const authed = (req: Request) => {
     const h = req.headers.get('authorization') ?? ''
@@ -96,6 +103,19 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         return false
       }
 
+      if (req.method === 'POST' && url.pathname === '/v1/log') {
+        let raw: unknown
+        try {
+          raw = await req.json()
+        } catch {
+          return json(400, { error: 'bad_json' })
+        }
+        const b = LogBody.safeParse(raw)
+        if (!b.success) return json(400, { error: 'bad_request' })
+        const icon = { heard: '🗣️', said: '🤖', end: '⏹️', error: '⚠️' }[b.data.kind]
+        vlog.add(b.data.session, `${icon} ${b.data.text}`)
+        return json(200, { ok: true })
+      }
       if (req.method === 'POST' && url.pathname === '/v1/tool') {
         if (limited()) return json(429, { error: 'rate_limited', message: `at most ${limit} calls a minute` })
         let raw: unknown
@@ -110,6 +130,10 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const agent = cast.agents.find((a) => a.id === b.data.agent) ?? cast.agents.find((a) => a.role !== 'listener')!
         const out = await runTool(deps.aos, agent.permissions, b.data.name, b.data.args)
         log(`tool ${agent.id} ${b.data.name} ${out.ok ? 'ok' : out.error}`)
+        if (b.data.session) {
+          const shown = Object.entries(b.data.args).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(' ')
+          vlog.add(b.data.session, `🔧 ${b.data.name}${shown ? ` ${shown}` : ''}: ${out.ok ? 'ok' : out.error}`)
+        }
         return out.ok ? json(200, { text: out.text }) : json(out.status, { error: out.error })
       }
       if (req.method === 'POST' && (url.pathname === '/v1/speak' || url.pathname === '/v1/live')) {
@@ -142,7 +166,10 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const tools = deps.aos ? declarations(agent.permissions) : []
         const s = await deps.gemini.liveToken(liveInstruction(sys, tools.length > 0), agent, at, tools)
         log(`live ${agent.id} ${s.model}`)
-        return json(200, { ...s, agent: publicAgent(agent) })
+        const session = randomBytes(6).toString('hex')
+        const clock = new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: deps.timeZone }).format(at)
+        vlog.start(session, `🎙️ **${agent.name}** · ${b.data.device || 'device'} · ${clock} · ${s.model}${tools.length ? ' · aos tools on' : ''}`)
+        return json(200, { ...s, agent: publicAgent(agent), session })
       }
 
       if (req.method === 'POST' && url.pathname === '/v1/turn') {

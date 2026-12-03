@@ -23,4 +23,12 @@ class WakeLogicTest {
     assertEquals("", WakeLogic.command("", 1))
     assertEquals("are you there", WakeLogic.command("frightened are you there", 1)) // unknown spelling: drop wake words
   }
+
+  @Test fun addressedByTranscript() {
+    assertEquals(true, WakeLogic.addressed("Friday, are you here?", "friday"))
+    assertEquals(true, WakeLogic.addressed("Hey Friday what's on", "friday"))
+    assertEquals(true, WakeLogic.addressed("Okay, fry day, plan my week", "friday"))
+    assertEquals(false, WakeLogic.addressed("And finally, with only minutes to spare", "friday"))
+    assertEquals(false, WakeLogic.addressed("We meet every week on Friday", "friday"))
+  }
 }

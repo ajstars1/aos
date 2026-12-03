@@ -43,7 +43,7 @@ sealed interface TurnEvent {
 class BridgeException(message: String) : IOException(message)
 
 /** A one-use Gemini Live token from the bridge; the persona and core rules are locked into it. */
-data class LiveToken(val token: String, val model: String, val agent: Agent)
+data class LiveToken(val token: String, val model: String, val agent: Agent, val session: String?)
 
 /** Parsing lives apart from the network so unit tests can run it on the JVM. */
 object Wire {
@@ -143,31 +143,48 @@ class Bridge(private val baseUrl: String, private val token: String) {
   }
 
   /** A Gemini Live token, or null when the bridge has no Gemini key (then the phone uses the old path). */
-  suspend fun live(agent: String? = null): LiveToken? = withContext(Dispatchers.IO) {
+  suspend fun live(agent: String? = null, device: String = "phone"): LiveToken? = withContext(Dispatchers.IO) {
     val c = open("/v1/live")
     try {
       c.requestMethod = "POST"
       c.doOutput = true
       c.setRequestProperty("Content-Type", "application/json")
-      c.outputStream.use { it.write((if (agent == null) JSONObject() else JSONObject().put("agent", agent)).toString().toByteArray()) }
+      c.outputStream.use { it.write(JSONObject().put("device", device).apply { if (agent != null) put("agent", agent) }.toString().toByteArray()) }
       if (c.responseCode == 503) return@withContext null
       check(c)
       val o = JSONObject(c.inputStream.bufferedReader().readText())
-      LiveToken(o.getString("token"), o.getString("model"), Wire.agent(o.getJSONObject("agent")))
+      LiveToken(o.getString("token"), o.getString("model"), Wire.agent(o.getJSONObject("agent")), o.optString("session").takeIf { it.isNotEmpty() })
     } finally {
       c.disconnect()
     }
   }
 
   /** One aos tool for a live voice; the bridge checks the agent may use it. */
-  suspend fun tool(agent: String, name: String, args: JSONObject): String = withContext(Dispatchers.IO) {
+  /** One line in the Discord conversation log; failures are ignored (logging never breaks a talk). */
+  suspend fun log(session: String, kind: String, text: String) = withContext(Dispatchers.IO) {
+    runCatching {
+      val c = open("/v1/log")
+      try {
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.readTimeout = 8_000
+        c.setRequestProperty("Content-Type", "application/json")
+        c.outputStream.use { it.write(JSONObject().put("session", session).put("kind", kind).put("text", text.take(1500)).toString().toByteArray()) }
+        c.responseCode
+      } finally {
+        c.disconnect()
+      }
+    }
+  }
+
+  suspend fun tool(agent: String, name: String, args: JSONObject, session: String? = null): String = withContext(Dispatchers.IO) {
     val c = open("/v1/tool")
     try {
       c.requestMethod = "POST"
       c.doOutput = true
       c.readTimeout = 20_000
       c.setRequestProperty("Content-Type", "application/json")
-      c.outputStream.use { it.write(JSONObject().put("agent", agent).put("name", name).put("args", args).toString().toByteArray()) }
+      c.outputStream.use { it.write(JSONObject().put("agent", agent).put("name", name).put("args", args).apply { if (session != null) put("session", session) }.toString().toByteArray()) }
       if (c.responseCode !in 200..299) {
         val err = runCatching { JSONObject(c.errorStream.bufferedReader().readText()).optString("error") }.getOrNull()
         throw BridgeException(err ?: "bridge said ${c.responseCode}")

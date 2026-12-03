@@ -137,6 +137,8 @@ class LiveTalk(
   private val onLevel: (Float) -> Unit,
   /** Runs an aos tool through the bridge, which checks it; returns the text or throws. */
   private val tool: suspend (name: String, args: JSONObject) -> String,
+  /** Each finished turn: what was heard, what was said (for the log). */
+  private val onTurn: (heard: String, said: String) -> Unit = { _, _ -> },
   private val quietMs: Long = 9_000,
 ) {
   private val io = CoroutineScope(Dispatchers.IO)
@@ -152,6 +154,7 @@ class LiveTalk(
   private var heard = StringBuilder()
   private var said = StringBuilder()
   private var turns = 0
+  @Volatile private var checked = false // was the first thing heard really for us?
 
   private val track: AudioTrack = AudioTrack.Builder()
     .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -270,6 +273,11 @@ class LiveTalk(
     return why
   }
 
+  /** Ends the conversation now (the floating card was tapped). */
+  fun stop() {
+    done.complete("stopped")
+  }
+
   private fun handle(text: String, main: CoroutineScope) {
     val m = LiveWire.parse(text)
     if (m.ready) {
@@ -289,6 +297,17 @@ class LiveTalk(
     }
     if (m.heard.isNotEmpty()) {
       heard.append(m.heard)
+      if (!checked && ask == null && heard.split(' ').count { it.isNotBlank() } >= 2) {
+        checked = true
+        if (!WakeLogic.addressed(heard.toString(), WakeService.WAKE)) {
+          // The spotter fired on something else (a video, a mention): close before she answers.
+          Log.i("aos-live", "not for us: '${heard.toString().trim()}'")
+          flushes.incrementAndGet(); outQueue.clear()
+          runCatching { track.pause(); track.flush() }
+          done.complete("not for us")
+          return
+        }
+      }
       val h = heard.toString().trim()
       main.launch { onHeard(h) }
     }
@@ -298,7 +317,14 @@ class LiveTalk(
       main.launch { onSaid(s) }
     }
     if (m.turnComplete) {
-      if (said.isNotBlank()) { turns++; Log.i("aos-live", "turn $turns heard='${heard.toString().trim()}' said='${said.toString().trim()}'") }
+      if (said.isNotBlank()) {
+        checked = true
+        turns++
+        val h = heard.toString().trim()
+        val s = said.toString().trim()
+        Log.i("aos-live", "turn $turns heard='$h' said='$s'")
+        main.launch { onTurn(h, s) }
+      }
       heard = StringBuilder()
       said = StringBuilder()
       if (ending) done.complete("ended")
