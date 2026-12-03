@@ -98,7 +98,7 @@ object Wire {
 
 class Bridge(private val baseUrl: String, private val token: String) {
   companion object {
-    const val UNREACHABLE = "Can't reach your PC: turn on Tailscale"
+    const val UNREACHABLE = "Can't reach your PC: turn on WARP (1.1.1.1)"
 
     /** True when the bridge at [base] answers /health within ~2.5 s. */
     fun answers(base: String): Boolean = runCatching {

@@ -395,7 +395,7 @@ private fun Setup(vm: CastViewModel) {
         "Its terminal shows where the token is.",
       color = Dim, fontSize = 14.sp,
     )
-    OutlinedTextField(url, { url = it.trim() }, label = { Text("Bridge addresses (home, then Tailscale)") }, singleLine = true, colors = fieldColors(), modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(url, { url = it.trim() }, label = { Text("Bridge addresses (home, WARP, Tailscale)") }, singleLine = true, colors = fieldColors(), modifier = Modifier.fillMaxWidth())
     OutlinedTextField(
       token, { token = it.trim() }, label = { Text("Token") }, singleLine = true,
       visualTransformation = PasswordVisualTransformation(), colors = fieldColors(), modifier = Modifier.fillMaxWidth(),

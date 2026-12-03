@@ -62,7 +62,7 @@ object Hub {
     app?.getSharedPreferences("aos-cast", Context.MODE_PRIVATE)?.edit()?.putBoolean("designedVoice", on)?.apply()
   }
 
-  /** Every bridge address he gave (home Wi-Fi first, then Tailscale), comma or space separated in Settings. */
+  /** Every bridge address he gave (home Wi-Fi, then WARP, then Tailscale), comma or space separated in Settings. */
   fun addresses(): List<String> = url.split(Regex("[,\\s]+")).map { it.trim().trimEnd('/') }.filter { it.startsWith("http") }.distinct()
 
   /** The address that answered last; null until one has. */
