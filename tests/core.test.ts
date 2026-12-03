@@ -22,7 +22,7 @@ const file = (header: string, body = 'Plain and kind.') => `---\n${header.trim()
 
 describe('persona files', () => {
   test('the ayush flavor loads: three agents, in order, no warnings', () => {
-    expect(cast.agents.map((a) => a.name)).toEqual(['Vik', 'Kabir', 'Ira'])
+    expect(cast.agents.map((a) => a.name)).toEqual(['Vik', 'Kabir', 'Ira', 'Stareha', 'Igres'])
     expect(cast.warnings).toEqual([])
     expect(cast.dailyBudgetUsd).toBe(1)
   })
@@ -88,7 +88,7 @@ describe('persona files', () => {
 
 describe('personal files over the flavor', () => {
   const flavorJson = readFileSync(join(FLAVOR, 'flavor.json'), 'utf8')
-  const flavorFiles = ['operator', 'buddy', 'scout'].map((id) => {
+  const flavorFiles = ['operator', 'buddy', 'scout', 'heart', 'keeper'].map((id) => {
     const f = join(FLAVOR, `${id}.persona.md`)
     return { file: f, text: readFileSync(f, 'utf8') }
   })

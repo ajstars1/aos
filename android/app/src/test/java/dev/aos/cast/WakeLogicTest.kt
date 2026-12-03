@@ -49,4 +49,15 @@ class WakeLogicTest {
     assertFalse(WakeLogic.saidYes("who is that"))
     assertFalse(WakeLogic.saidYes(""))
   }
+
+  @Test fun spotsEachCastName() {
+    assertEquals("operator" to 1, WakeLogic.spot("friday"))
+    assertEquals("heart" to 3, WakeLogic.spot("hey star ha"))
+    assertEquals("keeper" to 1, WakeLogic.spot("egress"))
+    assertNull(WakeLogic.spot("[unk] friday"))
+    assertEquals("heart", WakeLogic.spotPartial("stair ha"))
+    assertTrue(WakeLogic.addressedTo("Stareha, how are you", "heart"))
+    assertTrue(WakeLogic.addressedTo("Igres check the backups", "keeper"))
+    assertFalse(WakeLogic.addressedTo("what is for dinner", "keeper"))
+  }
 }

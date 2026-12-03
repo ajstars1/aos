@@ -18,6 +18,50 @@ object WakeLogic {
   fun grammar(wake: String): String =
     """["$wake", "hey $wake", "okay $wake", "hi $wake", "[unk]"]"""
 
+  /**
+   * The cast's spoken names, as the small Vosk model can hear them (it has no "Stareha" or "Igres",
+   * so their sound-alikes stand in), each to the agent id it wakes.
+   */
+  val NAMES: Map<String, String> = linkedMapOf(
+    "friday" to "operator",
+    "star ha" to "heart", "stair ha" to "heart", "starry ha" to "heart", "star a ha" to "heart", "stereo ha" to "heart", "sarah ha" to "heart",
+    "egress" to "keeper", "igor" to "keeper", "eager" to "keeper", "ego" to "keeper",
+  )
+
+  /** Spotter grammar for every name, alone or after hey / okay / hi. */
+  fun castGrammar(): String = NAMES.keys.flatMap { n -> listOf(n, "hey $n", "okay $n", "hi $n") }
+    .joinToString(", ", "[", ", \"[unk]\"]") { "\"$it\"" }
+
+  /** Which agent the start of the spotter's text calls, and how many words the call took; null if none. */
+  fun spot(spotterText: String): Pair<String, Int>? {
+    val w = spotterText.lowercase().trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val start = if (w.size >= 2 && w[0] in FILLERS) 1 else 0
+    for ((name, id) in NAMES) {
+      val n = name.split(' ')
+      if (w.drop(start).take(n.size) == n) return id to (start + n.size)
+    }
+    return null
+  }
+
+  /** The agent a partial result is already calling (to fetch its session early), or null. */
+  fun spotPartial(partial: String): String? {
+    val p = " ${partial.lowercase().trim()} "
+    return NAMES.entries.firstOrNull { p.contains(" ${it.key} ") }?.value
+  }
+
+  /** Gemini's transcript of the first words: does it call this agent? (Names it can't spell well are matched loosely.) */
+  fun addressedTo(transcript: String, agentId: String): Boolean {
+    val w = transcript.lowercase().replace(Regex("[^a-z' ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }.take(4)
+    return when (agentId) {
+      "operator" -> addressed(transcript, "friday")
+      "heart" -> w.any { it.startsWith("star") || it.startsWith("stair") || it.startsWith("ster") || it.startsWith("sitar") || it == "sarah" }
+      "keeper" -> w.any { it.startsWith("igr") || it.startsWith("egr") || it.startsWith("eag") || it.startsWith("igor") || it.startsWith("ego") || it.startsWith("ig") }
+      else -> true
+    }
+  }
+
+  private val NAME_WORDS = NAMES.keys.flatMap { it.split(' ') }.toSet() + setOf("stareha", "igres", "friday")
+
   fun text(json: String, key: String = "text"): String =
     try { JSONObject(json).optString(key) } catch (_: Exception) { "" }
 
@@ -57,7 +101,7 @@ object WakeLogic {
   /** True when a whole turn is just "bye" / "cancel" / "stop" (with the wake word or filler around it): close without waiting for the model. */
   fun wantsOut(transcript: String, wake: String): Boolean {
     val t = transcript.lowercase().replace(Regex("[^a-z' ]"), " ").split(Regex("\\s+"))
-      .filter { it.isNotEmpty() && it != wake && it !in setOf("hey", "ok", "okay", "please", "now", "just", "bro", "yaar") }
+      .filter { it.isNotEmpty() && it != wake && it !in NAME_WORDS && it !in setOf("hey", "ok", "okay", "please", "now", "just", "bro", "yaar") }
       .joinToString(" ")
     return t in OUT
   }

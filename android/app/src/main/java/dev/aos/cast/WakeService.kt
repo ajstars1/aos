@@ -212,7 +212,7 @@ class WakeService : Service() {
     }
     withContext(Dispatchers.Main) { if (Hub.phase != Phase.Setup) Hub.idle("Say \"Friday\" or tap") }
     // Vosk only listens for the name (a tiny grammar, all on the phone). Understanding is Gemini's job.
-    val spotter = Recognizer(m, RATE.toFloat(), WakeLogic.grammar(WAKE))
+    val spotter = Recognizer(m, RATE.toFloat(), WakeLogic.castGrammar())
     val buf = ShortArray(RATE / 10)
     val ring = ArrayDeque<ShortArray>()
     try {
@@ -223,6 +223,7 @@ class WakeService : Service() {
         ring.clear()
         var heardSince = -1 // chunks since the name showed up in a partial; -1 = not yet
         var token: Deferred<LiveToken?>? = null
+        var tokenFor: String? = null
         var call: List<ShortArray>? = null
         while (scope.isActive && call == null) {
           if (forceCommand) {
@@ -237,17 +238,25 @@ class WakeService : Service() {
           if (heardSince < 0 && ring.size > 20) ring.removeFirst() // 2 s before the name
           val final = spotter.acceptWaveForm(chunk, n)
           if (!final) {
-            if (heardSince < 0 && WakeLogic.text(spotter.partialResult, "partial").split(' ').contains(WAKE)) {
+            val early = if (heardSince < 0) WakeLogic.spotPartial(WakeLogic.text(spotter.partialResult, "partial")) else null
+            if (early != null) {
               heardSince = 0
-              token = scope.async(Dispatchers.IO) { liveToken() } // in parallel with the rest of the sentence
+              tokenFor = early
+              token = scope.async(Dispatchers.IO) { liveToken(early) } // in parallel with the rest of the sentence
             } else if (heardSince >= 0 && ++heardSince > 60) {
               call = ring.toList() // 6 s and still talking: go anyway
             }
             continue
           }
           val spotted = WakeLogic.text(spotter.result)
-          val words = WakeLogic.wakeWords(spotted, WAKE)
-          Log.i("aos-wake", "spotter='$spotted' words=$words")
+          val hit = WakeLogic.spot(spotted)
+          val words = hit?.second
+          Log.i("aos-wake", "spotter='$spotted' calls=${hit?.first}")
+          if (hit != null && hit.first != tokenFor) { // the partial guessed another name
+            token?.cancel()
+            tokenFor = hit.first
+            token = scope.async(Dispatchers.IO) { liveToken(hit.first) }
+          }
           if (words == null) { // no name, or "[unk] friday": mentioned mid-sentence, not a call
             heardSince = -1
             token?.cancel()
@@ -262,7 +271,7 @@ class WakeService : Service() {
         if (call != null && call.isNotEmpty()) {
           // Whose voice? Only the owner's wakes it (once he has enrolled).
           val sp = loadSpk()
-          val v = sp?.let { Voiceprint.embed(m, it, RATE, WakeLogic.grammar(WAKE), call) }
+          val v = sp?.let { Voiceprint.embed(m, it, RATE, WakeLogic.castGrammar(), call) }
           if (voiceprint.enrolling) {
             token?.cancel()
             val n = if (v != null) voiceprint.addSample(v) else 0
@@ -286,8 +295,8 @@ class WakeService : Service() {
     }
   }
 
-  private suspend fun liveToken(): LiveToken? =
-    try { Hub.bridge().live() } catch (e: Exception) { Log.w("aos-wake", "no live token: ${e.message}"); null }
+  private suspend fun liveToken(agent: String? = null): LiveToken? =
+    try { Hub.bridge().live(agent) } catch (e: Exception) { Log.w("aos-wake", "no live token: ${e.message}"); null }
 
   /** A call came in, with the audio of what was said. Gemini Live when the bridge has a key, else the old way. */
   private suspend fun handle(audio: List<ShortArray>, pending: Deferred<LiveToken?>?) {

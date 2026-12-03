@@ -1,6 +1,12 @@
 {
   "name": "ayush",
   "maker": "Ayush Jamwal",
-  "agents": ["operator", "buddy", "scout"],
+  "agents": [
+    "operator",
+    "buddy",
+    "scout",
+    "heart",
+    "keeper"
+  ],
   "daily_budget_usd": 1
 }

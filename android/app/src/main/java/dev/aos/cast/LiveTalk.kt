@@ -302,7 +302,7 @@ class LiveTalk(
       heard.append(m.heard)
       if (!checked && ask == null && heard.split(' ').count { it.isNotBlank() } >= 2) {
         checked = true
-        if (!WakeLogic.addressed(heard.toString(), WakeService.WAKE)) {
+        if (!WakeLogic.addressedTo(heard.toString(), live.agent.id)) {
           // The spotter fired on something else (a video, a mention): close before she answers.
           Log.i("aos-live", "not for us: '${heard.toString().trim()}'")
           flushes.incrementAndGet(); outQueue.clear()

@@ -111,7 +111,7 @@ describe('voice bridge', () => {
   test('cast endpoint lists agents with voice and budget', async () => {
     const res = await app()(new Request('http://x/v1/cast', { headers: { authorization: `Bearer ${TOKEN}` } }))
     const j = (await res.json()) as { agents: Array<{ name: string; voice: { pitch: number } }>; budget: { dailyUsd: number } }
-    expect(j.agents.map((a) => a.name)).toEqual(['Vik', 'Kabir', 'Ira'])
+    expect(j.agents.map((a) => a.name)).toEqual(['Vik', 'Kabir', 'Ira', 'Stareha', 'Igres'])
     expect(j.agents[2]!.voice.pitch).toBe(1.12)
     expect(j.budget.dailyUsd).toBe(1)
   })
