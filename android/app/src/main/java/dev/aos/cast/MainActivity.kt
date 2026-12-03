@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     handleSetupLink(intent)
+    Hub.voiceKnown = getSharedPreferences("voiceprint", MODE_PRIVATE).contains("mean")
     setContent {
       MaterialTheme(colorScheme = darkColorScheme(background = Bg, surface = Bg, onSurface = Fg)) {
         Screen(
@@ -177,7 +178,7 @@ private fun Screen(
   Box(Modifier.fillMaxSize().background(Bg)) {
     EdgeGlow(glowColor, Hub.phase, Hub.level)
     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-      if (Hub.phase == Phase.Setup) Setup(vm) else Talk(vm, onOrb, onAlways, canOverlay, onOverlay)
+      if (Hub.phase == Phase.Setup) Setup(vm) else if (BoardState.open) Board() else Talk(vm, onOrb, onAlways, canOverlay, onOverlay)
     }
   }
 }
@@ -199,6 +200,7 @@ private fun Talk(
         color = Dim, fontSize = 13.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.weight(1f),
       )
+      TextButton(onClick = { BoardState.open = true }) { Text("Board", color = Dim, fontSize = 12.sp) }
       TextButton(onClick = vm::openSetup) { Text("Settings", color = Dim, fontSize = 12.sp) }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -226,6 +228,12 @@ private fun Talk(
         modifier = Modifier.clickable(onClick = onOverlay).padding(vertical = 6.dp),
       )
     }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Text(
+      if (Hub.voiceKnown) "Wakes only for your voice · teach again" else "Any voice wakes Friday · teach it your voice",
+      color = if (Hub.voiceKnown) Dim else Color(0xFFE0A03A), fontSize = 12.sp,
+      modifier = Modifier.clickable { WakeService.enrol(ctx) }.padding(vertical = 6.dp),
+    )
 
     Column(
       Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),

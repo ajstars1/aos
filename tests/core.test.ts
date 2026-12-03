@@ -29,7 +29,7 @@ describe('persona files', () => {
 
   test('a persona can only deny: permissions are the role maximum minus deny', () => {
     const kabir = cast.agents.find((a) => a.id === 'buddy')!
-    expect(kabir.permissions).toEqual(['chat', 'read_agenda', 'phone'])
+    expect(kabir.permissions).toEqual(['chat', 'read_agenda'])
     for (const a of cast.agents) {
       for (const p of a.permissions) expect(ROLE_PERMISSIONS[a.role]).toContain(p)
     }

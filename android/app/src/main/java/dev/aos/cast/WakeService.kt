@@ -46,6 +46,8 @@ class WakeService : Service() {
   companion object {
     private const val ACTION_STOP = "dev.aos.cast.STOP"
     private const val ACTION_LISTEN = "dev.aos.cast.LISTEN"
+    private const val ACTION_ENROL = "dev.aos.cast.ENROL"
+    private const val ACTION_FORGET = "dev.aos.cast.FORGET"
     private const val CHANNEL = "listening"
     private const val NOTE_ID = 7
     private const val RATE = 16000
@@ -63,6 +65,10 @@ class WakeService : Service() {
       c.startService(Intent(c, WakeService::class.java).setAction(ACTION_LISTEN).putExtra("ask", text.take(300)))
     }
 
+    /** Next five "Friday"s teach it his voice (nothing else happens on them). */
+    fun enrol(c: Context) { c.startService(Intent(c, WakeService::class.java).setAction(ACTION_ENROL)) }
+    fun forgetVoice(c: Context) { c.startService(Intent(c, WakeService::class.java).setAction(ACTION_FORGET)) }
+
     fun listenNow(c: Context) {
       c.startService(Intent(c, WakeService::class.java).setAction(ACTION_LISTEN))
     }
@@ -75,6 +81,8 @@ class WakeService : Service() {
   private val bubble by lazy { Bubble(this) { current?.stop() } }
   private val phone by lazy { PhoneControl(this) { current } }
   private var model: Model? = null
+  private var spk: org.vosk.SpeakerModel? = null
+  private val voiceprint by lazy { Voiceprint(this).also { Hub.voiceKnown = it.enrolled } }
   private val tones by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -82,6 +90,7 @@ class WakeService : Service() {
   override fun onCreate() {
     super.onCreate()
     Hub.init(this)
+    Hub.voiceKnown = voiceprint.enrolled
     val nm = getSystemService(NotificationManager::class.java)
     nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for the wake word", NotificationManager.IMPORTANCE_LOW))
   }
@@ -91,6 +100,17 @@ class WakeService : Service() {
       ACTION_STOP -> {
         stopSelf()
         return START_NOT_STICKY
+      }
+      ACTION_ENROL -> {
+        voiceprint.startEnrol()
+        Hub.status = "Say \"Friday\" 5 times, a few seconds apart (0/5)"
+        return START_STICKY
+      }
+      ACTION_FORGET -> {
+        voiceprint.forget()
+        Hub.voiceKnown = false
+        Hub.status = "Voice forgotten: any voice wakes Friday"
+        return START_STICKY
       }
       ACTION_LISTEN -> {
         askText = if (BuildConfig.DEBUG) intent.getStringExtra("ask") else null
@@ -148,20 +168,31 @@ class WakeService : Service() {
 
   private fun loadModel(): Model {
     model?.let { return it }
-    val dir = File(filesDir, "vosk-en-in")
+    return Model(unpack("vosk-en-in").absolutePath).also { model = it }
+  }
+
+  /** The speaker model for the voiceprint; null if it isn't in this build (then every voice wakes it). */
+  private fun loadSpk(): org.vosk.SpeakerModel? {
+    spk?.let { return it }
+    return runCatching { org.vosk.SpeakerModel(unpack("vosk-spk").absolutePath) }
+      .onFailure { Log.w("aos-voice", "no speaker model: ${it.message}") }.getOrNull().also { spk = it }
+  }
+
+  private fun unpack(name: String): File {
+    val dir = File(filesDir, name)
     val marker = File(dir, ".ok-v1")
     if (!marker.exists()) {
       Hub.status = "Getting the wake word ready (first time only)"
       dir.deleteRecursively()
-      val files = assets.open("vosk-en-in.files").bufferedReader().readLines().filter { it.isNotBlank() }
+      val files = assets.open("$name.files").bufferedReader().readLines().filter { it.isNotBlank() }
       for (f in files) {
         val out = File(dir, f)
         out.parentFile?.mkdirs()
-        assets.open("vosk-en-in/$f").use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+        assets.open("$name/$f").use { i -> out.outputStream().use { o -> i.copyTo(o) } }
       }
       marker.writeText("ok")
     }
-    return Model(dir.absolutePath).also { model = it }
+    return dir
   }
 
   @SuppressLint("MissingPermission") // checked in onStartCommand
@@ -228,6 +259,26 @@ class WakeService : Service() {
         }
         mic.stop()
         mic.release()
+        if (call != null && call.isNotEmpty()) {
+          // Whose voice? Only the owner's wakes it (once he has enrolled).
+          val sp = loadSpk()
+          val v = sp?.let { Voiceprint.embed(m, it, RATE, WakeLogic.grammar(WAKE), call) }
+          if (voiceprint.enrolling) {
+            token?.cancel()
+            val n = if (v != null) voiceprint.addSample(v) else 0
+            withContext(Dispatchers.Main) {
+              tones.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+              Hub.voiceKnown = voiceprint.enrolled
+              Hub.status = if (voiceprint.enrolled) "Got your voice: Friday now wakes only for you" else if (v == null) "Didn't catch that, say \"Friday\" again" else "Say \"Friday\" again ($n/${Voiceprint.NEEDED})"
+            }
+            continue
+          }
+          if (!voiceprint.matches(v)) {
+            token?.cancel()
+            Log.i("aos-voice", "not his voice: ignored")
+            continue
+          }
+        }
         if (call != null) handle(call, token)
       }
     } finally {
@@ -261,6 +312,19 @@ class WakeService : Service() {
       bubble.state("Listening")
       val session = live.session
       val log: (String, String) -> Unit = { kind, text -> if (session != null && text.isNotBlank()) scope.launch { Hub.bridge().log(session, kind, text) } }
+      // Pending aos approvals: answerable by his own tap on the overlay (never by the voice).
+      scope.launch {
+        val pend = runCatching { approvals(Hub.bridge().board()) }.getOrDefault(emptyList())
+        val first = pend.firstOrNull() ?: return@launch
+        withContext(Dispatchers.Main) {
+          bubble.approval(first, pend.size - 1) { yes ->
+            scope.launch {
+              val out = runCatching { Hub.bridge().decide(first.id, yes) }
+              log("tool", "approval #${first.id} ${if (yes) "approved" else "rejected"} by tap: ${out.exceptionOrNull()?.message ?: "ok"}")
+            }
+          }
+        }
+      }
       val talk = LiveTalk(
         live, audio,
         ask = ask,

@@ -23,6 +23,8 @@ object Hub {
     private set
   var token by mutableStateOf("")
     private set
+  /** He has taught Friday his voice (wake only for him). */
+  var voiceKnown by mutableStateOf(false)
   var phase by mutableStateOf(Phase.Setup)
   var status by mutableStateOf("Tap to talk")
   var heard by mutableStateOf("")

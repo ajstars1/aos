@@ -35,6 +35,7 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
   private var heard: TextView? = null
   private var said: TextView? = null
   private var anim: ValueAnimator? = null
+  private var card: View? = null
   private var shown = false
 
   private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, context.resources.displayMetrics)
@@ -175,6 +176,47 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
     }
   }
 
+  /** One pending aos approval above the pill, with the owner's own Approve / Reject buttons. */
+  fun approval(a: Approval, more: Int, decide: (Boolean) -> Unit) {
+    val root = sheet ?: return
+    card?.let { root.removeView(it) }
+    val pad = dp(12f).toInt()
+    val box = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(pad, pad, pad, pad)
+      background = GradientDrawable().apply { cornerRadius = dp(20f); setColor(Color.argb(225, 14, 15, 20)); setStroke(dp(1f).toInt(), Color.argb(46, 255, 255, 255)) }
+      elevation = dp(10f)
+    }
+    box.addView(TextView(context).apply {
+      text = "Needs you: #${a.id} ${a.channel} → ${a.recipient}${if (more > 0) "  (+$more more in the app)" else ""}"
+      setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+    })
+    box.addView(TextView(context).apply {
+      text = a.draft.lines().firstOrNull { it.isNotBlank() && !it.startsWith("SEND AS") }?.take(160) ?: ""
+      setTextColor(Color.argb(160, 255, 255, 255)); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f); maxLines = 2; ellipsize = TextUtils.TruncateAt.END
+    })
+    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, pad / 2, 0, 0) }
+    for (yes in listOf(true, false)) {
+      row.addView(TextView(context).apply {
+        text = if (yes) "✅ Approve" else "❌ Reject"
+        setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setPadding(pad, pad / 2, pad, pad / 2)
+        background = GradientDrawable().apply { cornerRadius = dp(12f); setColor(if (yes) Color.rgb(46, 158, 91) else Color.rgb(180, 72, 60)) }
+        setOnClickListener {
+          row.isEnabled = false
+          card?.let { root.removeView(it) }; card = null
+          decide(yes)
+        }
+      }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = pad })
+    }
+    box.addView(row)
+    root.addView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP).apply {
+      val side = dp(14f).toInt()
+      setMargins(side, dp(8f).toInt(), side, 0)
+    })
+    card = box
+  }
+
   fun heard(text: String) {
     if (text.isNotBlank()) heard?.text = "“$text”"
   }
@@ -208,7 +250,7 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
     shown = false
     val g = glow
     val r = sheet
-    glow = null; sheet = null; dots = null; mic = null; name = null; heard = null; said = null
+    glow = null; sheet = null; dots = null; mic = null; card = null; name = null; heard = null; said = null
     r?.animate()?.translationY(r.height.toFloat())?.setDuration(320)?.setInterpolator(DecelerateInterpolator())?.start()
     // Fade the glow back into the bezel, then remove both windows.
     anim?.cancel()

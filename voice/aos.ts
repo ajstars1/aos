@@ -141,12 +141,14 @@ export async function runTool(
 }
 
 const ALLOWED_AOS = new Set(['agenda', 'task_list', 'runs_recent', 'activity_recent', 'approval_list', 'task_add', 'task_done'])
+/** The owner's own taps in the app (never a voice or a model): the buddy list plus deciding an approval. */
+export const OWNER_AOS = new Set([...ALLOWED_AOS, 'approval_decide'])
 
-/** Calls the aos MCP over streamable HTTP. Refuses any tool outside the buddy allow-list. */
-export function mcpCaller(url: string, token: string, fetchImpl: typeof fetch = fetch): AosCall {
+/** Calls the aos MCP over streamable HTTP. Refuses any tool outside the allow-list (the buddy's by default). */
+export function mcpCaller(url: string, token: string, fetchImpl: typeof fetch = fetch, allowed: ReadonlySet<string> = ALLOWED_AOS, maxChars?: number): AosCall {
   let id = 0
   return async (tool, args) => {
-    if (!ALLOWED_AOS.has(tool)) throw new Error('tool not allowed')
+    if (!allowed.has(tool)) throw new Error('tool not allowed')
     const res = await fetchImpl(url, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
@@ -154,6 +156,6 @@ export function mcpCaller(url: string, token: string, fetchImpl: typeof fetch = 
       signal: AbortSignal.timeout(12_000),
     })
     if (!res.ok) throw new Error(`aos said ${res.status}`)
-    return parseMcpReply(await res.text()) ?? 'Nothing.'
+    return parseMcpReply(await res.text(), maxChars) ?? 'Nothing.'
   }
 }

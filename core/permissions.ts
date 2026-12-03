@@ -19,7 +19,7 @@ export type Role = (typeof ROLES)[number]
 // only the owner's yes sends, through the database gate (guard_approval).
 export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
   operator: ['chat', 'read_agenda', 'add_task', 'draft_message', 'phone'],
-  buddy: ['chat', 'read_agenda', 'add_task', 'phone'],
+  buddy: ['chat', 'read_agenda', 'add_task'],
   scout: ['chat'],
   listener: [], // hears, decides who, wakes; cannot act or talk
 }

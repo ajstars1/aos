@@ -81,3 +81,17 @@ describe('phone control tools', () => {
     expect(phoneDeclarations(['chat'], 'phone')).toEqual([])
   })
 })
+
+
+describe('approvals from the app', () => {
+  test('a voice tool can never decide an approval; the owner caller can', async () => {
+    expect((await runTool(async () => 'x', ['chat', 'read_agenda', 'add_task'], 'approval_decide', { id: 1 })).ok).toBe(false)
+    const calls: string[] = []
+    const ok = mcpCaller('http://x', 't', (async (_u: string, init: RequestInit) => {
+      calls.push(String(init.body))
+      return new Response('{"result":{"content":[{"type":"text","text":"ok"}]}}')
+    }) as unknown as typeof fetch, new Set(['approval_decide']))
+    expect(await ok('approval_decide', { id: 1, decision: 'approved' })).toBeTruthy()
+    await expect(mcpCaller('http://x', 't')('approval_decide', { id: 1 })).rejects.toThrow('tool not allowed')
+  })
+})

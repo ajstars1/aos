@@ -16,6 +16,7 @@ import { PAGE_HTML } from './page'
 import { type Gemini, liveInstruction } from './gemini'
 import { type AosCall, declarations, runTool } from './aos'
 import { PHONE_WAYS, phoneDeclarations } from './phone'
+import { board, decide, voiceLines } from './board'
 import { noLog, type VoiceLog } from './discord-log'
 
 export type Deps = {
@@ -36,6 +37,8 @@ export type Deps = {
   aos?: AosCall
   /** Conversation log (Discord), for tracking and testing */
   voiceLog?: VoiceLog
+  /** The owner's own aos access for the app's board (adds approval_decide); never handed to a voice */
+  owner?: AosCall
 }
 
 const TurnBody = z.object({ text: z.string().trim().min(1).max(1000) })
@@ -44,6 +47,7 @@ const Device = z.string().trim().max(24).regex(/^[\w .-]*$/).optional()
 const LiveBody = z.object({ agent: z.string().max(32).optional(), device: Device })
 const Session = z.string().regex(/^[a-f0-9]{12}$/)
 const LogBody = z.object({ session: Session, kind: z.enum(['heard', 'said', 'end', 'error', 'tool']), text: z.string().max(1500) })
+const DecideBody = z.object({ id: z.number().int().positive(), decision: z.enum(['approved', 'rejected']) })
 const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}), session: Session.optional() })
 
 function safeEqual(a: string, b: string): boolean {
@@ -61,7 +65,13 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
   const limit = deps.rateLimit ?? 30
   const hits: number[] = []
   const log = deps.log ?? (() => {})
-  const vlog = deps.voiceLog ?? noLog()
+  const lines = voiceLines()
+  const dlog = deps.voiceLog ?? noLog()
+  // Voice turns go to Discord and to the app's log screen.
+  const vlog = {
+    start(session: string, line: string) { dlog.start(session, line); lines.add(line) },
+    add(session: string, line: string) { dlog.add(session, line); lines.add(line) },
+  }
 
   const authed = (req: Request) => {
     const h = req.headers.get('authorization') ?? ''
@@ -116,6 +126,30 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const icon = { heard: '🗣️', said: '🤖', end: '⏹️', error: '⚠️', tool: '📱' }[b.data.kind]
         vlog.add(b.data.session, `${icon} ${b.data.text}`)
         return json(200, { ok: true })
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/board') {
+        if (!deps.owner) return json(503, { error: 'aos_not_connected' })
+        return json(200, await board(deps.owner, lines))
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/approval') {
+        if (!deps.owner) return json(503, { error: 'aos_not_connected' })
+        if (limited()) return json(429, { error: 'rate_limited' })
+        let raw: unknown
+        try {
+          raw = await req.json()
+        } catch {
+          return json(400, { error: 'bad_json' })
+        }
+        const b = DecideBody.safeParse(raw)
+        if (!b.success) return json(400, { error: 'bad_request' })
+        try {
+          const text = await decide(deps.owner, b.data.id, b.data.decision)
+          log(`approval ${b.data.id} ${b.data.decision} by the owner's tap`)
+          lines.add(`✋ approval #${b.data.id} ${b.data.decision} (tap in the app)`)
+          return json(200, { text })
+        } catch (e) {
+          return json(502, { error: e instanceof Error ? e.message : 'aos_failed' })
+        }
       }
       if (req.method === 'POST' && url.pathname === '/v1/tool') {
         if (limited()) return json(429, { error: 'rate_limited', message: `at most ${limit} calls a minute` })

@@ -142,6 +142,32 @@ class Bridge(private val baseUrl: String, private val token: String) {
     }
   }
 
+  /** The owner's board: approvals, tasks, runs, activity, voice turns (JSON). */
+  suspend fun board(): JSONObject = withContext(Dispatchers.IO) {
+    val c = open("/v1/board")
+    try {
+      check(c)
+      JSONObject(c.inputStream.bufferedReader().readText())
+    } finally {
+      c.disconnect()
+    }
+  }
+
+  /** The owner's own decision on an approval. Only ever called from a tap on a button, never from a voice. */
+  suspend fun decide(id: Int, approve: Boolean): String = withContext(Dispatchers.IO) {
+    val c = open("/v1/approval")
+    try {
+      c.requestMethod = "POST"
+      c.doOutput = true
+      c.setRequestProperty("Content-Type", "application/json")
+      c.outputStream.use { it.write(JSONObject().put("id", id).put("decision", if (approve) "approved" else "rejected").toString().toByteArray()) }
+      check(c)
+      JSONObject(c.inputStream.bufferedReader().readText()).optString("text")
+    } finally {
+      c.disconnect()
+    }
+  }
+
   /** A Gemini Live token, or null when the bridge has no Gemini key (then the phone uses the old path). */
   suspend fun live(agent: String? = null, device: String = "phone"): LiveToken? = withContext(Dispatchers.IO) {
     val c = open("/v1/live")

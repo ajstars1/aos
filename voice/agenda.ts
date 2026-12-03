@@ -9,7 +9,7 @@ const MAX_CHARS = 3000
 type RpcResult = { result?: { content?: Array<{ type?: string; text?: string }> }; error?: { message?: string } }
 
 /** A streamable-HTTP MCP reply is either plain JSON or SSE `data:` lines. */
-export function parseMcpReply(body: string): string | undefined {
+export function parseMcpReply(body: string, max = MAX_CHARS): string | undefined {
   const candidates = body.trim().startsWith('{')
     ? [body]
     : body.split('\n').filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim())
@@ -17,7 +17,7 @@ export function parseMcpReply(body: string): string | undefined {
     try {
       const j = JSON.parse(c) as RpcResult
       const text = (j.result?.content ?? []).filter((p) => p.type === 'text').map((p) => p.text ?? '').join('\n').trim()
-      if (text) return text.slice(0, MAX_CHARS)
+      if (text) return text.slice(0, max)
     } catch {
       // not this line
     }

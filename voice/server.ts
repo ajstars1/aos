@@ -19,7 +19,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { loadCast } from '../core/cast'
 import { type AgendaSource, mcpAgenda } from './agenda'
-import { type AosCall, mcpCaller } from './aos'
+import { type AosCall, OWNER_AOS, mcpCaller } from './aos'
 import { discordLog, type VoiceLog } from './discord-log'
 import { createApp } from './app'
 import { claudeProvider, geminiProvider, stubProvider } from './providers'
@@ -62,11 +62,13 @@ const gemini = process.env.GEMINI_API_KEY?.trim() || studioKey
 
 let agenda: AgendaSource | undefined
 let aos: AosCall | undefined
+let owner: AosCall | undefined
 if (process.env.AOS_AGENDA_ENV) {
   const e = envFile(process.env.AOS_AGENDA_ENV)
   if (e.AOS_MCP_URL && e.AOS_MCP_TOKEN) {
     agenda = mcpAgenda(e.AOS_MCP_URL, e.AOS_MCP_TOKEN)
     aos = mcpCaller(e.AOS_MCP_URL, e.AOS_MCP_TOKEN)
+    owner = mcpCaller(e.AOS_MCP_URL, e.AOS_MCP_TOKEN, fetch, OWNER_AOS, 400_000) // whole lists for the app's board
   }
 }
 
@@ -89,6 +91,7 @@ const app = createApp({
   spend: fileSpend(join(homedir(), '.local', 'state', 'aos-voice', 'spend.json'), tz),
   agenda,
   aos,
+  owner,
   voiceLog,
   timeZone: tz,
   gemini: studioKey ? makeGemini(studioKey) : undefined,
