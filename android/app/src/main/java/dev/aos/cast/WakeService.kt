@@ -229,6 +229,7 @@ class WakeService : Service() {
   override fun onCreate() {
     super.onCreate()
     Hub.init(this)
+    Crash.report()
     Hub.voiceKnown = voiceprint.enrolled
     val nm = getSystemService(NotificationManager::class.java)
     nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for the wake word", NotificationManager.IMPORTANCE_LOW))

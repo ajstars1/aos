@@ -168,3 +168,17 @@ describe('gemini voice and live', () => {
     expect(c.tools[0]!.functionDeclarations.map((f) => f.name)).toEqual(['end_conversation'])
   })
 })
+
+describe('phone crash reports', () => {
+  const send = (a: ReturnType<typeof app>, body: unknown, token = TOKEN) =>
+    a(new Request('http://x/v1/crash', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) }))
+
+  test('land in the bridge log, token required', async () => {
+    const logged: string[] = []
+    const a = app({ log: (l) => logged.push(l) })
+    expect((await send(a, { text: 'x' }, 'wrong-token-0123456789abcdefgh')).status).toBe(401)
+    expect((await send(a, { text: '' })).status).toBe(400)
+    expect((await send(a, { text: 'CRASH in aos-live-out: IllegalStateException' })).status).toBe(200)
+    expect(logged.some((l) => l.includes('phone crash report') && l.includes('IllegalStateException'))).toBe(true)
+  })
+})

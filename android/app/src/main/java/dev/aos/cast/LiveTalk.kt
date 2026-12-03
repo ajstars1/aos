@@ -170,6 +170,7 @@ class LiveTalk(
 
   /** Sends each finished sentence of the reply so far (at least ~25 characters at a time). */
   private fun sayFinished(reply: String) {
+    if (spokenTo > reply.length) spokenTo = reply.length
     var cut = -1
     for (m in SENTENCE_END.findAll(reply, spokenTo)) if (m.range.last + 1 - spokenTo >= 25) cut = m.range.last + 1
     if (cut > spokenTo) { sayPart(reply.substring(spokenTo, cut)); spokenTo = cut }
@@ -179,7 +180,7 @@ class LiveTalk(
     if (speak != null) io.launch {
       for ((gen, wav) in sentences) {
         try {
-          val pcm = wav.await()?.let { pcmOfWav(it, LiveWire.OUT_RATE) }
+          val pcm = runCatching { wav.await()?.let { pcmOfWav(it, LiveWire.OUT_RATE) } }.onFailure { Log.e("aos-live", "designed voice failed", it); Crash.note(it) }.getOrNull()
           if (pcm != null && gen == flushes.get()) outQueue.put(pcm)
         } finally {
           speaking.decrementAndGet()
@@ -188,7 +189,8 @@ class LiveTalk(
     }
   }
 
-  private val io = CoroutineScope(Dispatchers.IO)
+  // A failure in any background job is logged and ends this talk, never the app.
+  private val io = CoroutineScope(Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, e -> Log.e("aos-live", "background job failed", e); Crash.note(e) })
   private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(20, TimeUnit.SECONDS).build()
   private val done = CompletableDeferred<String>()
   private val waiting = ArrayList<String>()
@@ -249,6 +251,10 @@ class LiveTalk(
         }
       }
     } catch (_: InterruptedException) {
+    } catch (e: Throwable) {
+      // The speaker went away mid-write (released at the end, or a device change): stop playing, don't crash.
+      Log.e("aos-live", "playback failed", e)
+      Crash.note(e)
     }
   }.apply { isDaemon = true; name = "aos-live-out" }
 
@@ -283,8 +289,8 @@ class LiveTalk(
       var opened = false
       ws = http.newWebSocket(req, object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) { opened = true }
-        override fun onMessage(webSocket: WebSocket, text: String) = handle(text, main)
-        override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = handle(bytes.utf8(), main)
+        override fun onMessage(webSocket: WebSocket, text: String) = safely(text, main)
+        override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = safely(bytes.utf8(), main)
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
           done.complete(if (code == 1000) "closed" else "Gemini closed: $reason")
         }
@@ -343,7 +349,11 @@ class LiveTalk(
       // Let a goodbye finish playing.
       var waited = 0
       while (playing() && waited++ < 150) delay(100)
+      // Stop the writer before the speaker is released under it.
+      flushes.incrementAndGet()
+      outQueue.clear()
       outQueue.put(ByteArray(0))
+      runCatching { writer.join(1_000) }
       runCatching { mic.stop() }
       mic.release()
       aec?.release()
@@ -370,6 +380,17 @@ class LiveTalk(
 
   fun stop() {
     done.complete("stopped")
+  }
+
+  /** One message from Gemini; a bad one ends this talk with the reason instead of crashing the app. */
+  private fun safely(text: String, main: CoroutineScope) {
+    try {
+      handle(text, main)
+    } catch (e: Throwable) {
+      Log.e("aos-live", "message failed", e)
+      Crash.note(e)
+      done.complete("Something broke: ${e.javaClass.simpleName}")
+    }
   }
 
   private fun handle(text: String, main: CoroutineScope) {

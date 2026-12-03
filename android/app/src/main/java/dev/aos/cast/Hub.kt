@@ -49,6 +49,7 @@ object Hub {
     if (app != null) return
     val c = context.applicationContext
     app = c
+    Crash.install(c)
     val prefs = c.getSharedPreferences("aos-cast", Context.MODE_PRIVATE)
     url = prefs.getString("url", "").orEmpty()
     token = prefs.getString("token", "").orEmpty()

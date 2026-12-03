@@ -60,6 +60,7 @@ const Device = z.string().trim().max(24).regex(/^[\w .-]*$/).optional()
 const LiveBody = z.object({ agent: z.string().max(32).optional(), device: Device })
 const Session = z.string().regex(/^[a-f0-9]{12}$/)
 const LogBody = z.object({ session: Session, kind: z.enum(['heard', 'said', 'end', 'error', 'tool']), text: z.string().max(1500) })
+const CrashBody = z.object({ text: z.string().min(1).max(8000) })
 const TaskBody = z.object({ id: z.number().int().positive(), action: z.enum(['done', 'skip']) })
 const DecideBody = z.object({ id: z.number().int().positive(), decision: z.enum(['approved', 'rejected']), by: z.enum(['tap', 'voice']).default('tap') })
 const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}), session: Session.optional(), typed: z.boolean().optional() })
@@ -141,6 +142,20 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         return false
       }
 
+      if (req.method === 'POST' && url.pathname === '/v1/crash') {
+        // The phone's crash or caught-failure trace (no adb away from home): into the bridge log, one line each.
+        if (limited()) return json(429, { error: 'rate_limited' })
+        let raw: unknown
+        try {
+          raw = await req.json()
+        } catch {
+          return json(400, { error: 'bad_json' })
+        }
+        const b = CrashBody.safeParse(raw)
+        if (!b.success) return json(400, { error: 'bad_request' })
+        log(`phone crash report:\n${b.data.text.replace(/\r/g, '')}`)
+        return json(200, { ok: true })
+      }
       if (req.method === 'POST' && url.pathname === '/v1/log') {
         let raw: unknown
         try {

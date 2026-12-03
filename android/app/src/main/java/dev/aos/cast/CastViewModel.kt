@@ -16,6 +16,7 @@ class CastViewModel(app: Application) : AndroidViewModel(app) {
 
   init {
     Hub.init(app)
+    Crash.report()
     refreshCast()
   }
 

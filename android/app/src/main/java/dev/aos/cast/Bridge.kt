@@ -257,6 +257,21 @@ class Bridge(private val baseUrl: String, private val token: String) {
     }.getOrNull()
   }
 
+  /** A crash report from the phone, into the bridge's log. */
+  fun crash(text: String): Boolean = runCatching {
+    val c = open("/v1/crash")
+    try {
+      c.requestMethod = "POST"
+      c.doOutput = true
+      c.readTimeout = 8_000
+      c.setRequestProperty("Content-Type", "application/json")
+      c.outputStream.use { it.write(JSONObject().put("text", text.take(8_000)).toString().toByteArray()) }
+      c.responseCode in 200..299
+    } finally {
+      c.disconnect()
+    }
+  }.getOrDefault(false)
+
   /** The Gemini Live socket through this bridge, with the short-lived token it minted (/v1/live/ws). */
   fun liveRequest(access: String): okhttp3.Request = okhttp3.Request.Builder()
     .url(baseUrl.trimEnd('/').replaceFirst(Regex("^http"), "ws") + "/v1/live/ws?access_token=" + java.net.URLEncoder.encode(access, "UTF-8"))
