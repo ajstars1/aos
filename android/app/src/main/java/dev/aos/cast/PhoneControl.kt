@@ -86,7 +86,7 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
       // the transcript. Must be a short, clear yes and nothing else.
       val qMark = t.turnEndMark(p.turn + 1) ?: return "NOT CALLED. You haven't asked him yet. Ask \"calling ${p.name}, ok?\" and wait."
       var answer = ""
-      for (i in 0 until 12) {
+      for (i in 0 until 20) {
         answer = t.heardSince(qMark).trim()
         if (answer.isNotBlank()) break
         kotlinx.coroutines.delay(250)

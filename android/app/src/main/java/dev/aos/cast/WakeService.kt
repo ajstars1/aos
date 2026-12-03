@@ -81,6 +81,9 @@ class WakeService : Service() {
   @Volatile private var current: LiveTalk? = null
   private val bubble: Bubble by lazy { Bubble(this) { current?.stop() ?: bubble.hide() } }
   private val shownApprovals = mutableSetOf<Int>()
+  @Volatile private var currentSession: String? = null
+  /** A note for the next session right after a refresh reconnect. */
+  @Volatile private var afterStart: String? = null
 
   /**
    * An aos approval as a pop-up on the overlay, opening it (and lighting the screen) when it is closed.
@@ -100,8 +103,14 @@ class WakeService : Service() {
       scope.launch {
         val msg = runCatching { Hub.bridge().decide(a.id, yes) }.getOrElse { "That didn't go through: ${it.message}" }
         Log.i("aos-live", "approval #${a.id} ${if (yes) "approved" else "rejected"} by tap: $msg")
-        val next = if (msg.startsWith("Calls are on")) " Calls work from his next conversation." else ""
-        current?.note("He just tapped ${if (yes) "Approve" else "Reject"} on aos approval #${a.id}. Result: $msg$next Tell him in one short sentence.")
+        currentSession?.let { s -> if (current != null) runCatching { Hub.bridge().log(s, "tool", "approval #${a.id} ${if (yes) "approved" else "rejected"} by tap: $msg") } }
+        val t = current
+        when {
+          t == null -> {}
+          // phone_call is fixed into a session's tools when it starts: reconnect so calls work right now.
+          yes && msg.startsWith("Calls are on") -> t.refresh("calls on")
+          else -> t.note("He just tapped ${if (yes) "Approve" else "Reject"} on aos approval #${a.id}. Result: $msg Tell him in one short sentence.")
+        }
         withContext(Dispatchers.Main) {
           if (current == null) {
             bubble.state(msg)
@@ -439,6 +448,8 @@ class WakeService : Service() {
         onTurn = { h, s -> if (session != null) scope.launch { runCatching { Hub.bridge().log(session, "heard", h.ifBlank { "(no words caught)" }); Hub.bridge().log(session, "said", s)?.let { fix -> Log.i("aos-live", "claim check: correction sent"); current?.note(fix) } } } },
       )
       current = talk
+      currentSession = session
+      afterStart?.let { n -> afterStart = null; scope.launch { delay(1_500); if (current === talk) talk.note(n) } }
       phone.onAsk = { who -> bubble.callCard(who, { val r = phone.tapCall(); log("tool", "tap Call: $r") }, { phone.tapCancel(); log("tool", "tap Cancel") }) }
       phone.onDone = { bubble.callCardHide() }
       val why = try { talk.run(scope) } finally { current = null }
@@ -446,6 +457,12 @@ class WakeService : Service() {
       log("end", why)
       // Gemini ends long sessions (goAway / a dropped socket): carry on in a fresh one, with the same
       // agent and the turns so far (the bridge hands them over), without closing on him.
+      if (why.startsWith("refresh")) {
+        withContext(Dispatchers.Main) { bubble.state("Updating") }
+        delay(1_700)
+        next = liveToken(live.agent.id)
+        if (next != null) { afterStart = "Calls are on now: he turned them on with his tap on the approval, and phone_call works in this conversation. Tell him in one short sentence."; continue }
+      }
       if ((why.startsWith("Gemini asked to reconnect") || why.startsWith("Gemini closed")) && reconnects < 3) {
         reconnects++
         withContext(Dispatchers.Main) { bubble.state("Reconnecting") }

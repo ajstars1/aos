@@ -45,3 +45,14 @@ describe('claim check', () => {
     expect(unbackedClaim('Alarm set for 7.', [])).toBeNull()
   })
 })
+
+describe('claim check: calls setting and asking before looking up', () => {
+  it('needs the real state for "calls are on"', () => {
+    expect(unbackedClaim('Your call access is now active again.', [])).toContain('CORRECTION')
+    expect(unbackedClaim('Your call access is now active again.', ['approval #165 approved by tap: Calls are on now.'])).toBeNull()
+  })
+  it('needs phone_call before "should I place the call now?"', () => {
+    expect(unbackedClaim('Should I place the call now?', [])).toContain('phone_call first')
+    expect(unbackedClaim('Calling Riya, ok?', ['phone_call {}: NOT CALLED YET. Found Riya. Ask him...'])).toBeNull()
+  })
+})

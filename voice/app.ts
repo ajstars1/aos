@@ -267,7 +267,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const s = await deps.gemini.liveToken(instruction, agent, at, tools)
         log(`live ${agent.id} ${s.model}`)
         const session = randomBytes(6).toString('hex')
-        sessions.set(session, { agent: agent.id, heard: '', results: [] })
+        sessions.set(session, { agent: agent.id, heard: '', results: calls ? ['Calls are on now (set when this conversation began).'] : [] })
         if (sessions.size > 200) sessions.delete(sessions.keys().next().value!)
         const clock = new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: deps.timeZone }).format(at)
         vlog.start(session, `🎙️ **${agent.name}** · ${b.data.device || 'device'} · ${clock} · ${s.model}${aosTools.length ? ' · aos tools on' : ''}${phone.length ? ' · phone control on' : ''}`)

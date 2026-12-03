@@ -297,6 +297,9 @@ class LiveTalk(
   /** A note to the model mid-conversation (the bridge's claim-check correction). */
   fun note(text: String) = send(JSONObject().put("realtimeInput", JSONObject().put("text", text)).toString())
 
+  /** Ends this session so the service reconnects with a fresh token (new tools), keeping the conversation. */
+  fun refresh(why: String) { done.complete("refresh: $why") }
+
   fun stop() {
     done.complete("stopped")
   }
@@ -363,7 +366,9 @@ class LiveTalk(
         Log.i("aos-live", "turn $turns heard='$h' said='$s'")
         // Report the turn a moment later, with his words as they finally came in (they lag the reply).
         main.launch {
-          delay(1_500)
+          // His words lag the reply: wait up to 5 s for them before logging "(no words caught)".
+          var waited = 0
+          do { delay(500); waited += 500 } while (waited < 5_000 && (waited < 1_500 || synchronized(allHeard) { allHeard.length == reported }))
           val words = synchronized(allHeard) { allHeard.substring(reported).trim().also { reported = allHeard.length } }
           onTurn(words.ifBlank { h }, s)
         }
