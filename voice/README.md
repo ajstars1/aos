@@ -70,3 +70,10 @@ Put `GEMINI_STUDIO_KEY=...` (an AI Studio key) in `~/.config/aos/cast.env` and r
 - `POST /v1/live {agent?}` mints a one-use Gemini Live token with the persona, the core rules and only the `end_conversation` tool locked in. The phone opens the Live socket straight to Google with it, so the key never leaves the PC and a voice can talk but never act.
 
 Without the key both answer 503 and everything works as before. `voice/gemini.ts` and `android/.../LiveTalk.kt` are ported from Lucius by Shiven Aggarwal (MIT; the notice is in each file).
+
+Models: Live is `gemini-4-live` (fast mode, about 0.6 s to first audio); spoken replies use `gemini-3.8-flash-tts`.
+Voices per persona: `voice_gemini: kore` (a preset) or `voice_gemini: voice_abc123` (a voice designed in AI Studio, spoken replies only) and `voice_live: aoede` (Live takes presets only; Google doesn't support designed voices in Gemini 4 Live).
+
+### Live tools over aos (the buddy's access)
+
+With `AOS_AGENDA_ENV` pointing at a file with `AOS_MCP_URL` and `AOS_MCP_TOKEN`, live voices get `aos_agenda`, `aos_tasks`, `aos_runs`, `aos_activity`, `aos_drafts` (needs `read_agenda`) and `aos_add_task` (needs `add_task`; always owner ayush, never auto). The phone and PC pass each call to `POST /v1/tool`, which checks the agent's permissions again and calls only those aos tools. Nothing sends, approves, deletes or finishes anything.

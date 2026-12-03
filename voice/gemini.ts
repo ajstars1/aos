@@ -17,13 +17,14 @@
 //   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 //
 // Changes for aos: the character comes from the persona file plus the core rules (core/prompt.ts);
-// live sessions get no tools except end_conversation, so a voice can talk but never act (sending stays
-// behind the owner's yes in aos); the voice and its direction come per agent.
+// live sessions get end_conversation plus only the aos tools the agent's permissions allow (voice/aos.ts,
+// checked again by the bridge on every call), so nothing sends, approves or deletes; voices come per agent
+// (designed voices for spoken replies, presets for Live, which can't use designed ones).
 
 import type { Persona } from '../core/persona'
 
-export const TTS_MODEL = 'gemini-3.1-flash-tts-preview'
-export const LIVE_MODEL = 'gemini-3.1-flash-live-preview'
+export const TTS_MODEL = 'gemini-3.8-flash-tts'
+export const LIVE_MODEL = 'gemini-4-live'
 /** Gemini stock voices per role, until a persona names its own (voice_gemini). */
 export const ROLE_VOICE: Readonly<Record<string, string>> = { operator: 'Kore', buddy: 'Puck', scout: 'Leda' }
 export const END_TOOL = 'end_conversation'
@@ -41,14 +42,25 @@ export const wavOf = (pcm: Uint8Array, rate: number): Uint8Array => {
   return out
 }
 
+/** The voice for spoken replies: the persona's (may be designed), else the role's preset. */
 export function voiceFor(agent: Persona): string {
-  return ROLE_VOICE[agent.role] ?? 'Kore'
+  return agent.voice.gemini ?? ROLE_VOICE[agent.role] ?? 'Kore'
 }
 
-/** How to say it: the persona's character, in one line for the speech model. */
+/** The Live voice: a preset only. */
+export function liveVoiceFor(agent: Persona): string {
+  const g = agent.voice.gemini
+  return agent.voice.live ?? (g && !g.startsWith('voice_') ? g : undefined) ?? ROLE_VOICE[agent.role] ?? 'Kore'
+}
+
+function voiceConfig(id: string): Record<string, unknown> {
+  return id.startsWith('voice_') ? { voice: id } : { prebuiltVoiceConfig: { voiceName: id } }
+}
+
+/** How to say it, for the 3.8 TTS style field (never read aloud): short, from the persona's first sentence. */
 export function direction(agent: Persona): string {
-  const character = agent.character.replace(/\s+/g, ' ').trim()
-  return `Read this aloud as ${agent.name}. ${character} Natural and conversational, never like an announcer. Say only the words after the colon:`
+  const first = agent.character.replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/)[0] ?? ''
+  return `natural and conversational, never like an announcer; ${first}`.slice(0, 200)
 }
 
 /** Markdown and symbols out, so the voice reads words only. */
@@ -64,7 +76,7 @@ export type Mint = (p: { model: string; config: unknown; expireTime: string; new
 
 export type Gemini = {
   speak(text: string, agent: Persona): Promise<Uint8Array | null>
-  liveToken(instruction: string, agent: Persona, now?: Date): Promise<{ token: string; model: string; expires: string }>
+  liveToken(instruction: string, agent: Persona, now?: Date, tools?: Array<Record<string, unknown>>): Promise<{ token: string; model: string; expires: string }>
 }
 
 export function gemini(apiKey: string, deps: { generate?: Generate; mint?: Mint } = {}): Gemini {
@@ -86,18 +98,20 @@ export function gemini(apiKey: string, deps: { generate?: Generate; mint?: Mint 
       const r = await Promise.race([
         generate({
           model: TTS_MODEL,
-          contents: [{ role: 'user', parts: [{ text: `${direction(agent)}\n\n${say}` }] }],
-          config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceFor(agent) } } } },
+          contents: [{ role: 'user', parts: [{ text: say, speechMetadata: { style: direction(agent) } }] }],
+          config: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: voiceConfig(voiceFor(agent)) } },
         }),
         new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Gemini speech took too long')), 25_000)),
       ])
       const part = r.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data)
       if (!part?.inlineData?.data) throw new Error('Gemini gave no audio')
+      const bytes = new Uint8Array(Buffer.from(part.inlineData.data, 'base64'))
+      if ((part.inlineData.mimeType ?? '').includes('wav')) return bytes // 3.8 TTS sends a whole WAV
       const rate = Number(/rate=(\d+)/.exec(part.inlineData.mimeType ?? '')?.[1] ?? 24000)
       return wavOf(new Uint8Array(Buffer.from(part.inlineData.data, 'base64')), rate)
     },
 
-    async liveToken(instruction, agent, now = new Date()) {
+    async liveToken(instruction, agent, now = new Date(), tools = []) {
       if (!mint) {
         const G = await ai()
         const client = new G({ vertexai: false, apiKey, httpOptions: { apiVersion: 'v1alpha' } })
@@ -117,7 +131,7 @@ export function gemini(apiKey: string, deps: { generate?: Generate; mint?: Mint 
       const expires = new Date(now.getTime() + 30 * 60_000).toISOString()
       const token = await mint({
         model: LIVE_MODEL,
-        config: liveConfig(instruction, voiceFor(agent), agent.name),
+        config: liveConfig(instruction, liveVoiceFor(agent), agent.name, tools),
         expireTime: expires,
         newSessionExpireTime: new Date(now.getTime() + 2 * 60_000).toISOString(),
       })
@@ -126,18 +140,19 @@ export function gemini(apiKey: string, deps: { generate?: Generate; mint?: Mint 
   }
 }
 
-// From Lucius ROOM_WAYS / LIVE_WAYS, cut down: no tools here, so nothing about tools or the computer.
+// From Lucius ROOM_WAYS / LIVE_WAYS, cut down to talk plus the few aos tools.
 const LIVE_WAYS = `This is a live conversation, out loud, on the owner's phone or computer. Keep each turn short and leave room; the owner can cut in.
 The microphone stays open between questions, so you hear more than what is meant for you. Talk that is not for you (someone else in the room, a phone call, a laugh, a fragment, noise) gets no reply at all. If you cannot tell whether it is for you, stay silent.
 When the owner is done or wants quiet (stop, quiet, enough, that's all, goodbye, not now, going to sleep), call ${END_TOOL} at once, after two words at most or none.
-The owner speaks English, Hindi and Hinglish (India); understand all three.`
+The owner speaks English, Hindi and Hinglish (India); understand all three.
+When you have aos tools, use them for anything about his tasks, agenda, drafts or the runner instead of guessing; say one short line while you look. You cannot send, approve or delete anything: for that, tell him to approve it in aos.`
 
 export function liveInstruction(systemPrompt: string): string {
   return `${systemPrompt}\n\n${LIVE_WAYS}`
 }
 
-/** The session settings locked into the token (from Lucius liveConfig): audio out, transcripts both ways, no tools but end. */
-export function liveConfig(instruction: string, voice: string, name: string): Record<string, unknown> {
+/** The session settings locked into the token (from Lucius liveConfig): audio out, transcripts both ways, end + the given aos tools. */
+export function liveConfig(instruction: string, voice: string, name: string, tools: Array<Record<string, unknown>> = []): Record<string, unknown> {
   return {
     responseModalities: ['AUDIO'],
     speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
@@ -150,12 +165,13 @@ export function liveConfig(instruction: string, voice: string, name: string): Re
             description: 'End this conversation now; the device goes back to waiting for its wake word.',
             parametersJsonSchema: { type: 'object', properties: {} },
           },
+          ...tools,
         ],
       },
     ],
     inputAudioTranscription: { languageCodes: ['en-IN'], customVocabulary: [name] },
     outputAudioTranscription: {},
-    thinkingConfig: { thinkingLevel: 'MINIMAL' },
+    thinkingConfig: { thinkingLevel: 'MINIMAL' }, // gemini-4-live fast mode
     contextWindowCompression: { slidingWindow: {} },
   }
 }

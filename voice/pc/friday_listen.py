@@ -17,6 +17,7 @@ AOS_WAKE_NAME (friday), AOS_PIPER_VOICE, AOS_WHISPER_MODEL (base.en).
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -28,6 +29,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 from collections import deque
@@ -259,6 +262,177 @@ def ask_bridge(text: str) -> tuple[str, str, str]:
     return name, reply, agent_id
 
 
+# ---- Gemini Live (ported from Lucius by Shiven Aggarwal, MIT; see voice/gemini.ts for the notice) ----------
+LIVE_URL = ("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha."
+            "GenerativeService.BidiGenerateContentConstrained?access_token=")
+END_TOOL = "end_conversation"
+
+
+def bridge_post(path: str, body: dict, timeout: float = 20) -> tuple[int, bytes]:
+    token = os.environ.get("AOS_VOICE_TOKEN") or TOKEN_FILE.read_text().strip()
+    req = urllib.request.Request(f"{BRIDGE}{path}", data=json.dumps(body).encode(), method="POST",
+                                 headers={"authorization": f"Bearer {token}", "content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
+            return res.status, res.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+class Player:
+    """24 kHz PCM out through pw-play; restartable so an interruption cuts the voice at once."""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.until = 0.0
+
+    def write(self, pcm: bytes) -> None:
+        if os.environ.get("AOS_MUTE") == "1":
+            return
+        if self.proc is None or self.proc.poll() is not None:
+            self.proc = subprocess.Popen(["pw-play", "--rate", "24000", "--channels", "1", "--format", "s16", "-"],
+                                         stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.until = max(self.until, time.time()) + len(pcm) / 48000
+        try:
+            assert self.proc.stdin
+            self.proc.stdin.write(pcm)
+            self.proc.stdin.flush()
+        except BrokenPipeError:
+            self.proc = None
+
+    def cut(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.kill()
+        self.proc = None
+        self.until = 0.0
+
+    def close(self) -> None:
+        if self.proc and self.proc.stdin:
+            try:
+                self.proc.stdin.close()
+            except BrokenPipeError:
+                pass
+            self.proc.wait(timeout=30)
+        self.proc = None
+
+
+def live_talk(mic: "Mic", prefix: list[bytes], rx: re.Pattern[str], quiet_s: float = 9.0) -> str:
+    """One Live conversation. Returns why it ended; 'no_live' when the bridge has no Gemini key."""
+    from websockets.sync.client import connect  # in the venv
+
+    code, body = bridge_post("/v1/live", {})
+    if code != 200:
+        return "no_live" if code == 503 else f"live token failed: {code}"
+    live = json.loads(body)
+    agent = live["agent"]
+    player = Player()
+    state = {"last": time.time(), "end": "", "ending": False, "checked": False, "heard": "", "said": "", "ready": False}
+    held: list[bytes] = []  # mic audio until the session is ready, after the pre-roll
+    lock = threading.Lock()
+    ws = connect(LIVE_URL + urllib.parse.quote(live["token"], safe="-._~/"), max_size=16 << 20, open_timeout=10)
+    ws.send(json.dumps({"setup": {"model": f"models/{live['model']}"}}))
+
+    def audio_msg(pcm: bytes) -> str:
+        return json.dumps({"realtimeInput": {"audio": {"data": base64.b64encode(pcm).decode(), "mimeType": "audio/pcm;rate=16000"}}})
+
+    def run_tool(call: dict) -> None:
+        c, b = bridge_post("/v1/tool", {"agent": agent["id"], "name": call.get("name"), "args": call.get("args") or {}})
+        j = json.loads(b or b"{}")
+        resp = {"output": j.get("text", "")} if c == 200 else {"error": j.get("error", f"bridge said {c}")}
+        resp["scheduling"] = "WHEN_IDLE"
+        log(f"tool {call.get('name')}: {'ok' if c == 200 else resp['error']}")
+        with lock:
+            state["last"] = time.time()
+        try:
+            ws.send(json.dumps({"toolResponse": {"functionResponses": [{"id": call.get("id", ""), "name": call.get("name"), "response": resp}]}}))
+        except Exception:  # noqa: BLE001 - conversation already closed
+            pass
+
+    def receive() -> None:
+        ready = False
+        try:
+            for raw in ws:
+                m = json.loads(raw)
+                if "setupComplete" in m and not ready:
+                    ready = True
+                    with lock:
+                        for c in prefix + held:
+                            ws.send(audio_msg(c))
+                        held.clear()
+                        state["ready"] = True
+                with lock:
+                    state["last"] = time.time()
+                sc = m.get("serverContent") or {}
+                if sc.get("interrupted"):
+                    player.cut()
+                heard = (sc.get("inputTranscription") or {}).get("text", "")
+                if heard:
+                    state["heard"] += heard
+                    # The first words decide: was that really for us? (the spotter also fires on "fried eggs")
+                    if not state["checked"] and len(state["heard"].split()) >= 2:
+                        state["checked"] = True
+                        if split_wake(state["heard"].strip(), rx) is None:
+                            state["end"] = f"not for us: {state['heard'].strip()!r}"
+                            break
+                for part in (sc.get("modelTurn") or {}).get("parts", []):
+                    data = (part.get("inlineData") or {}).get("data")
+                    if data:
+                        player.write(base64.b64decode(data))
+                said = (sc.get("outputTranscription") or {}).get("text", "")
+                if said:
+                    state["said"] += said
+                if sc.get("turnComplete"):
+                    if state["said"].strip():
+                        log(f"heard {state['heard'].strip()!r} -> {agent['name']}: {state['said'].strip()!r}")
+                        notify(agent["name"], state["said"].strip())
+                    state["heard"] = state["said"] = ""
+                    if state["ending"]:
+                        state["end"] = "ended"
+                        break
+                for call in (m.get("toolCall") or {}).get("functionCalls", []):
+                    if call.get("name") == END_TOOL:
+                        state["ending"] = True
+                        ws.send(json.dumps({"toolResponse": {"functionResponses": [{"id": call.get("id", ""), "name": END_TOOL, "response": {"output": "ok"}}]}}))
+                    else:
+                        threading.Thread(target=run_tool, args=(call,), daemon=True).start()
+                if "goAway" in m:
+                    state["end"] = "goAway"
+                    break
+        except Exception as e:  # noqa: BLE001
+            state["end"] = state["end"] or f"socket: {e}"
+        state["end"] = state["end"] or "closed"
+
+    t = threading.Thread(target=receive, daemon=True)
+    t.start()
+    try:
+        while not state["end"]:
+            c = mic.read(timeout=0.2)
+            if c is not None:
+                try:
+                    with lock:
+                        if state["ready"]:
+                            ws.send(audio_msg(c))  # headset: no echo, so the mic stays open and you can cut in
+                        else:
+                            held.append(c)
+                except Exception:  # noqa: BLE001
+                    break
+            with lock:
+                quiet = time.time() - state["last"]
+            if quiet > quiet_s and time.time() > player.until:
+                state["end"] = "quiet"
+            if state["ending"] and quiet > 3 and time.time() > player.until:
+                state["end"] = "ended"
+    finally:
+        while time.time() < player.until and not state["end"].startswith("not for us"):
+            time.sleep(0.1)
+        try:
+            ws.close()
+        except Exception:  # noqa: BLE001
+            pass
+        player.close()
+    return state["end"]
+
+
 def to_float(pcm: bytes) -> np.ndarray:
     return np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
 
@@ -283,6 +457,7 @@ def main() -> None:
     ring: deque[bytes] = deque(maxlen=int(PRE_ROLL_S * 10))
     spotter = vosk.KaldiRecognizer(spot_model, RATE, grammar)
     log(f"listening for '{title}' (bridge {BRIDGE})")
+    live_off_until = 0.0  # after a 503 (no key), try Live again in 10 min
 
     while True:
         c = mic.read()
@@ -295,8 +470,20 @@ def main() -> None:
         if WAKE not in text.split():
             continue
 
-        # Stage 2: take this utterance (with pre-roll) and let whisper decide.
+        # Fast path: straight into Gemini Live with the pre-roll; Gemini hears the rest as you say it.
         spotter.Reset()
+        if time.time() >= live_off_until:
+            t0 = time.time()
+            why = live_talk(mic, list(ring), rx)
+            ring.clear()
+            if why != "no_live":
+                log(f"live ended after {time.time() - t0:.1f}s: {why}")
+                mic.flush()
+                spotter.Reset()
+                continue
+            live_off_until = time.time() + 600
+            log("no Gemini key on the bridge: using the slow path")
+        # Slow path: take this utterance (with pre-roll) and let whisper decide.
         pcm = record_until_silence(mic, noise, list(ring), wait_s=2.0)
         ring.clear()
         if not pcm:

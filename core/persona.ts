@@ -14,6 +14,10 @@ export type Voice = {
   locale: string
   /** 0.5 to 2.0, 1 = the phone's normal voice */
   pitch: number
+  /** Gemini voice for spoken replies: a preset id (kore) or a designed voice (voice_...) */
+  gemini?: string
+  /** Gemini Live voice: a preset only (Live can't use designed voices) */
+  live?: string
   /** 0.5 to 2.0, 1 = normal speed */
   rate: number
 }
@@ -119,7 +123,7 @@ export function parseHeader(text: string, file: string): { header: Header; body:
 }
 
 const ALLOWED_KEYS = new Set([
-  'id', 'role', 'name', 'wake', 'voice_locale', 'voice_pitch', 'voice_rate',
+  'id', 'role', 'name', 'wake', 'voice_locale', 'voice_pitch', 'voice_rate', 'voice_gemini', 'voice_live',
   'color', 'language', 'max_tier', 'deny', 'rules', 'job',
 ])
 
@@ -191,6 +195,15 @@ export function parsePersona(text: string, file: string): Persona {
   if (!/^#[0-9a-fA-F]{6}$/.test(color)) throw new PersonaError(file, '"color" must look like #3a7bd5')
   const locale = str(h, 'voice_locale', file, 'en-IN')
   if (!/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/.test(locale)) throw new PersonaError(file, '"voice_locale" must look like en-IN')
+  const voiceId = (key: string): string | undefined => {
+    const v = str(h, key, file, '').trim()
+    if (!v) return undefined
+    if (!/^[A-Za-z][A-Za-z0-9_-]{1,80}$/.test(v)) throw new PersonaError(file, `"${key}" must be a voice id like kore or voice_abc123`)
+    return v
+  }
+  const gemini = voiceId('voice_gemini')
+  const live = voiceId('voice_live')
+  if (live?.startsWith('voice_')) throw new PersonaError(file, '"voice_live" must be a preset voice: Gemini Live cannot use designed voices')
   const job = str(h, 'job', file, '')
   if (job.length > LIMITS.job) throw new PersonaError(file, `"job" is longer than ${LIMITS.job} characters`)
 
@@ -205,6 +218,8 @@ export function parsePersona(text: string, file: string): Persona {
       locale,
       pitch: num(h, 'voice_pitch', file, 1, 0.5, 2),
       rate: num(h, 'voice_rate', file, 1, 0.5, 2),
+      ...(gemini ? { gemini } : {}),
+      ...(live ? { live } : {}),
     },
     color,
     language: str(h, 'language', file, 'English'),

@@ -14,6 +14,7 @@ import type { Provider } from './providers'
 import type { SpendBook } from './spend'
 import { PAGE_HTML } from './page'
 import { type Gemini, liveInstruction } from './gemini'
+import { type AosCall, declarations, runTool } from './aos'
 
 export type Deps = {
   token: string
@@ -29,11 +30,14 @@ export type Deps = {
   log?: (line: string) => void
   /** Gemini voice and live talk, when GEMINI_STUDIO_KEY is set */
   gemini?: Gemini
+  /** aos tools for live voices (buddy-level access), when AOS_AGENDA_ENV points at the aos MCP */
+  aos?: AosCall
 }
 
 const TurnBody = z.object({ text: z.string().trim().min(1).max(1000) })
 const SpeakBody = z.object({ text: z.string().trim().min(1).max(1500), agent: z.string().max(32).optional() })
 const LiveBody = z.object({ agent: z.string().max(32).optional() })
+const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}) })
 
 function safeEqual(a: string, b: string): boolean {
   const x = Buffer.from(a)
@@ -92,6 +96,22 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         return false
       }
 
+      if (req.method === 'POST' && url.pathname === '/v1/tool') {
+        if (limited()) return json(429, { error: 'rate_limited', message: `at most ${limit} calls a minute` })
+        let raw: unknown
+        try {
+          raw = await req.json()
+        } catch {
+          return json(400, { error: 'bad_json' })
+        }
+        const b = ToolBody.safeParse(raw)
+        if (!b.success) return json(400, { error: 'bad_request' })
+        const cast = deps.loadCast()
+        const agent = cast.agents.find((a) => a.id === b.data.agent) ?? cast.agents.find((a) => a.role !== 'listener')!
+        const out = await runTool(deps.aos, agent.permissions, b.data.name, b.data.args)
+        log(`tool ${agent.id} ${b.data.name} ${out.ok ? 'ok' : out.error}`)
+        return out.ok ? json(200, { text: out.text }) : json(out.status, { error: out.error })
+      }
       if (req.method === 'POST' && (url.pathname === '/v1/speak' || url.pathname === '/v1/live')) {
         if (!deps.gemini) return json(503, { error: 'no_gemini', message: 'Gemini voice is off: set GEMINI_STUDIO_KEY in ~/.config/aos/cast.env' })
         if (limited()) return json(429, { error: 'rate_limited', message: `at most ${limit} calls a minute` })
@@ -117,9 +137,9 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         const sys = systemPrompt(agent, {
           cast: cast.agents,
           agenda: agent.permissions.includes('read_agenda') && deps.agenda ? await deps.agenda() : undefined,
-          nowLine: `The conversation began: ${new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: deps.timeZone }).format(at)}.`,
+          nowLine: `The owner's local time (${deps.timeZone}) when this conversation began: ${new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: deps.timeZone }).format(at)}. For the time or date, always count from this; never use UTC or any other zone.`,
         })
-        const s = await deps.gemini.liveToken(liveInstruction(sys), agent, at)
+        const s = await deps.gemini.liveToken(liveInstruction(sys), agent, at, deps.aos ? declarations(agent.permissions) : [])
         log(`live ${agent.id} ${s.model}`)
         return json(200, { ...s, agent: publicAgent(agent) })
       }

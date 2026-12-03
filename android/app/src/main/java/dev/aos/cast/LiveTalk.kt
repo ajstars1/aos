@@ -72,10 +72,16 @@ object LiveWire {
       JSONObject().put("audio", JSONObject().put("data", Base64.encodeToString(pcm, 0, n, Base64.NO_WRAP)).put("mimeType", "audio/pcm;rate=$IN_RATE")),
     ).toString()
 
-  fun toolResponse(id: String, name: String): String =
+  fun toolResponse(id: String, name: String, output: String = "ok", error: Boolean = false): String =
     JSONObject().put(
       "toolResponse",
-      JSONObject().put("functionResponses", JSONArray().put(JSONObject().put("id", id).put("name", name).put("response", JSONObject().put("output", "ok")))),
+      JSONObject().put(
+        "functionResponses",
+        JSONArray().put(
+          JSONObject().put("id", id).put("name", name)
+            .put("response", JSONObject().put(if (error) "error" else "output", output).put("scheduling", "WHEN_IDLE")),
+        ),
+      ),
     ).toString()
 
   /** What one server message carries; every part, since one message can hold several. */
@@ -86,9 +92,11 @@ object LiveWire {
     val said: String = "",
     val interrupted: Boolean = false,
     val turnComplete: Boolean = false,
-    val calls: List<Pair<String, String>> = emptyList(),
+    val calls: List<Call> = emptyList(),
     val goAway: Boolean = false,
   )
+
+  data class Call(val id: String, val name: String, val args: JSONObject)
 
   fun parse(text: String): In {
     val m = try { JSONObject(text) } catch (_: Exception) { return In() }
@@ -99,7 +107,7 @@ object LiveWire {
     }
     val fns = m.optJSONObject("toolCall")?.optJSONArray("functionCalls")
     val calls = buildList {
-      if (fns != null) for (i in 0 until fns.length()) fns.optJSONObject(i)?.let { add(it.optString("id") to it.optString("name")) }
+      if (fns != null) for (i in 0 until fns.length()) fns.optJSONObject(i)?.let { add(Call(it.optString("id"), it.optString("name"), it.optJSONObject("args") ?: JSONObject())) }
     }
     return In(
       ready = m.has("setupComplete"),
@@ -125,8 +133,11 @@ class LiveTalk(
   private val onSaid: (String) -> Unit,
   private val onSpeaking: (Boolean) -> Unit,
   private val onLevel: (Float) -> Unit,
+  /** Runs an aos tool through the bridge, which checks it; returns the text or throws. */
+  private val tool: suspend (name: String, args: JSONObject) -> String,
   private val quietMs: Long = 9_000,
 ) {
+  private val io = CoroutineScope(Dispatchers.IO)
   private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(20, TimeUnit.SECONDS).build()
   private val done = CompletableDeferred<String>()
   private val waiting = ArrayList<String>()
@@ -250,12 +261,20 @@ class LiveTalk(
       said = StringBuilder()
       if (ending) done.complete("ended")
     }
-    for ((id, name) in m.calls) {
-      ws?.send(LiveWire.toolResponse(id, name))
-      if (name == LiveWire.END_TOOL) {
+    for (c in m.calls) {
+      if (c.name == LiveWire.END_TOOL) {
+        ws?.send(LiveWire.toolResponse(c.id, c.name))
         ending = true
         // If no goodbye turn follows, close shortly.
         main.launch { delay(2_500); done.complete("ended") }
+        continue
+      }
+      io.launch {
+        val reply = try { LiveWire.toolResponse(c.id, c.name, tool(c.name, c.args)) } catch (e: Exception) {
+          LiveWire.toolResponse(c.id, c.name, e.message ?: "aos did not answer", error = true)
+        }
+        lastActive = System.currentTimeMillis()
+        ws?.send(reply)
       }
     }
     if (m.goAway) done.complete("Gemini asked to reconnect")

@@ -253,6 +253,7 @@ class WakeService : Service() {
           Hub.status = if (on) "${live.agent.name} is speaking" else "${live.agent.name} is listening"
         },
         onLevel = { Hub.level = it },
+        tool = { name, args -> Hub.bridge().tool(live.agent.id, name, args) },
       ).run(scope)
       if (Hub.reply.isNotBlank()) updateNote("${live.agent.name}: ${Hub.reply}")
       withContext(Dispatchers.Main) {

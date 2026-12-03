@@ -19,6 +19,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { loadCast } from '../core/cast'
 import { type AgendaSource, mcpAgenda } from './agenda'
+import { type AosCall, mcpCaller } from './aos'
 import { createApp } from './app'
 import { claudeProvider, geminiProvider, stubProvider } from './providers'
 import { fileSpend } from './spend'
@@ -53,14 +54,19 @@ function envFile(path: string): Record<string, string> {
 const tz = process.env.AOS_TZ || 'Asia/Kolkata'
 const flavorDir = resolve(process.env.AOS_FLAVOR_DIR || join(here, '..', 'flavors', 'ayush'))
 const personalDir = process.env.AOS_PERSONAL_DIR || join(cfg, 'personas')
-const gemini = process.env.GEMINI_API_KEY?.trim()
 const stub = process.env.AOS_STUB === '1'
 const studioKey = process.env.GEMINI_STUDIO_KEY?.trim()
+// The fast tier uses Gemini Flash when either key is set (much quicker than a claude -p round trip).
+const gemini = process.env.GEMINI_API_KEY?.trim() || studioKey
 
 let agenda: AgendaSource | undefined
+let aos: AosCall | undefined
 if (process.env.AOS_AGENDA_ENV) {
   const e = envFile(process.env.AOS_AGENDA_ENV)
-  if (e.AOS_MCP_URL && e.AOS_MCP_TOKEN) agenda = mcpAgenda(e.AOS_MCP_URL, e.AOS_MCP_TOKEN)
+  if (e.AOS_MCP_URL && e.AOS_MCP_TOKEN) {
+    agenda = mcpAgenda(e.AOS_MCP_URL, e.AOS_MCP_TOKEN)
+    aos = mcpCaller(e.AOS_MCP_URL, e.AOS_MCP_TOKEN)
+  }
 }
 
 const first = loadCast(flavorDir, personalDir) // fail at start on a broken flavor
@@ -71,6 +77,7 @@ const app = createApp({
   setup: { gemini: Boolean(gemini), stub },
   spend: fileSpend(join(homedir(), '.local', 'state', 'aos-voice', 'spend.json'), tz),
   agenda,
+  aos,
   timeZone: tz,
   gemini: studioKey ? makeGemini(studioKey) : undefined,
   log: (l) => process.stdout.write(`${new Date().toISOString()} ${l}\n`),
@@ -85,7 +92,7 @@ process.stdout.write(
     `aos voice bridge on http://${host}:${port}`,
     `flavor ${first.flavor.name}: ${first.agents.map((a) => a.name).join(', ')}`,
     `models: ${stub ? 'stub (no calls)' : gemini ? 'Gemini Flash + Claude' : 'Claude (haiku / sonnet / opus)'}; budget $${first.dailyBudgetUsd}/day`,
-    `agenda: ${agenda ? 'read-only from aos' : 'off'}`,
+    `agenda: ${agenda ? 'read-only from aos' : 'off'}; live tools: ${aos ? 'buddy-level aos access' : 'off (set AOS_AGENDA_ENV)'}`,
     `gemini voice + live: ${studioKey ? 'on' : 'off (set GEMINI_STUDIO_KEY)'}`,
     `personal persona files: ${personalDir}`,
     `token: ${join(cfg, 'voice-token')} (or AOS_VOICE_TOKEN)`,
