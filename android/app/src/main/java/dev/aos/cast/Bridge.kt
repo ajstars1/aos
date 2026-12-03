@@ -259,6 +259,12 @@ class Bridge(private val baseUrl: String, private val token: String) {
     }.getOrNull()
   }
 
+  /** The Gemini Live socket through this bridge, with the short-lived token it minted (/v1/live/ws). */
+  fun liveRequest(access: String): okhttp3.Request = okhttp3.Request.Builder()
+    .url(baseUrl.trimEnd('/').replaceFirst(Regex("^http"), "ws") + "/v1/live/ws?access_token=" + java.net.URLEncoder.encode(access, "UTF-8"))
+    .header("Authorization", "Bearer $token")
+    .build()
+
   /** The reply in the agent's designed voice (bridge Gemini TTS); WAV bytes, or null. */
   suspend fun speak(text: String, agent: String): ByteArray? = withContext(Dispatchers.IO) {
     val c = open("/v1/speak")

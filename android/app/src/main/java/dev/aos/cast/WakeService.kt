@@ -532,6 +532,7 @@ class WakeService : Service() {
           }
         },
         // In order (the bridge pairs them into its memory of today's talk).
+        relay = Hub.bridge().liveRequest(live.token),
         speak = if (Hub.designedVoice) { text -> Hub.bridge().speak(text, live.agent.id) } else null,
         onTurn = { h, s -> scope.launch { current?.let { checkSpoken(it) } }; if (session != null) scope.launch { runCatching { Hub.bridge().log(session, "heard", h.ifBlank { "(no words caught)" }); Hub.bridge().log(session, "said", s)?.let { fix -> Log.i("aos-live", "claim check: correction sent"); current?.note(fix) } } } },
       )

@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { loadCast } from '../core/cast'
+import { liveRelay, RELAY_PATH } from './relay'
 import { type AgendaSource, mcpAgenda } from './agenda'
 import { type AosCall, OWNER_AOS, mcpCaller } from './aos'
 import { discordLog, type VoiceLog } from './discord-log'
@@ -112,8 +113,9 @@ if (voiceLog && logChannel) {
 }
 
 const first = loadCast(flavorDir, personalDir) // fail at start on a broken flavor
+const appToken = token()
 const app = createApp({
-  token: token(),
+  token: appToken,
   loadCast: () => loadCast(flavorDir, personalDir), // read every turn: edit a file, the next turn uses it
   providers: { claude: claudeProvider, gemini: gemini ? geminiProvider(gemini) : undefined, stub: stubProvider },
   setup: { gemini: Boolean(gemini), stub },
@@ -134,7 +136,14 @@ const app = createApp({
 
 const host = process.env.AOS_VOICE_HOST || '127.0.0.1'
 const port = Number(process.env.AOS_VOICE_PORT || 8787)
-Bun.serve({ hostname: host, port, fetch: app, idleTimeout: 120 })
+const relay = liveRelay({ token: appToken, log: (l) => process.stdout.write(`${new Date().toISOString()} ${l}\n`) })
+Bun.serve({
+  hostname: host,
+  port,
+  idleTimeout: 120,
+  fetch: (req, server) => (new URL(req.url).pathname === RELAY_PATH ? relay.upgrade(req, server) : app(req)),
+  websocket: relay.websocket,
+})
 
 process.stdout.write(
   [
@@ -142,7 +151,7 @@ process.stdout.write(
     `flavor ${first.flavor.name}: ${first.agents.map((a) => a.name).join(', ')}`,
     `models: ${stub ? 'stub (no calls)' : gemini ? 'Gemini Flash + Claude' : 'Claude (haiku / sonnet / opus)'}; budget $${first.dailyBudgetUsd}/day`,
     `agenda: ${agenda ? 'read-only from aos' : 'off'}; live tools: ${aos ? 'buddy-level aos access' : 'off (set AOS_AGENDA_ENV)'}`,
-    `gemini voice + live: ${studioKey ? 'on' : 'off (set GEMINI_STUDIO_KEY)'}`,
+    `gemini voice + live: ${studioKey ? `on (live relayed at ${RELAY_PATH})` : 'off (set GEMINI_STUDIO_KEY)'}`,
     `discord log: ${voiceLog ? `on (channel ${logChannel})` : 'off (set AOS_VOICE_LOG_CHANNEL)'}`,
     `personal persona files: ${personalDir}`,
     `token: ${join(cfg, 'voice-token')} (or AOS_VOICE_TOKEN)`,

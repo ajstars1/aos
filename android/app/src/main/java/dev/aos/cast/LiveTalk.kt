@@ -149,6 +149,8 @@ class LiveTalk(
   private val quietMs: Long = 12_000,
   /** Designed-voice mode: Live's own audio is dropped and each reply is spoken by this (bridge TTS, WAV bytes). */
   private val speak: (suspend (String) -> ByteArray?)? = null,
+  /** Gemini Live through the bridge (/v1/live/ws): the phone never needs to reach Google. Direct only if this fails. */
+  private val relay: Request? = null,
 ) {
   /** Replies still being turned into speech by [speak]. */
   private val speaking = java.util.concurrent.atomic.AtomicInteger(0)
@@ -277,17 +279,28 @@ class LiveTalk(
   suspend fun run(scope: CoroutineScope): String {
     startSpeaker()
     val main = CoroutineScope(Dispatchers.Main)
-    ws = http.newWebSocket(Request.Builder().url(LiveWire.url(live.token)).build(), object : WebSocketListener() {
-      override fun onMessage(webSocket: WebSocket, text: String) = handle(text, main)
-      override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = handle(bytes.utf8(), main)
-      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-        done.complete(if (code == 1000) "closed" else "Gemini closed: $reason")
-      }
-      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-        done.complete("Gemini Live failed: ${t.message ?: response?.message ?: "no answer"}")
-      }
-    })
-    ws?.send(LiveWire.setup(live.model))
+    fun connect(req: Request, viaBridge: Boolean) {
+      var opened = false
+      ws = http.newWebSocket(req, object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) { opened = true }
+        override fun onMessage(webSocket: WebSocket, text: String) = handle(text, main)
+        override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) = handle(bytes.utf8(), main)
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+          done.complete(if (code == 1000) "closed" else "Gemini closed: $reason")
+        }
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+          if (viaBridge && !opened && !done.isCompleted) {
+            // An older bridge without the relay, or a blip: try Google directly once.
+            Log.w("aos-live", "relay failed (${response?.code ?: t.message}), going direct")
+            connect(Request.Builder().url(LiveWire.url(live.token)).build(), viaBridge = false)
+            return
+          }
+          done.complete("Gemini Live failed${if (viaBridge) " (via your PC)" else ""}: ${t.message ?: response?.message ?: "no answer"}")
+        }
+      })
+      ws?.send(LiveWire.setup(live.model))
+    }
+    if (relay != null) connect(relay, viaBridge = true) else connect(Request.Builder().url(LiveWire.url(live.token)).build(), viaBridge = false)
     // What was said with the wake word goes first.
     for (c in prefix) send(LiveWire.audio(pcmBytes(c)))
     ask?.let { send(JSONObject().put("realtimeInput", JSONObject().put("text", it)).toString()) }
