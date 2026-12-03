@@ -59,6 +59,10 @@ class WakeService : Service() {
       c.startService(Intent(c, WakeService::class.java).setAction(ACTION_STOP))
     }
 
+    fun ask(c: Context, text: String) {
+      c.startService(Intent(c, WakeService::class.java).setAction(ACTION_LISTEN).putExtra("ask", text.take(300)))
+    }
+
     fun listenNow(c: Context) {
       c.startService(Intent(c, WakeService::class.java).setAction(ACTION_LISTEN))
     }
@@ -66,6 +70,7 @@ class WakeService : Service() {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   @Volatile private var forceCommand = false
+  @Volatile private var askText: String? = null
   private var model: Model? = null
   private val tones by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }
 
@@ -85,6 +90,7 @@ class WakeService : Service() {
         return START_NOT_STICKY
       }
       ACTION_LISTEN -> {
+        askText = if (BuildConfig.DEBUG) intent.getStringExtra("ask") else null
         forceCommand = true
         return START_STICKY
       }
@@ -244,8 +250,10 @@ class WakeService : Service() {
         Hub.phase = Phase.Listening
         Hub.status = "${live.agent.name} is listening"
       }
+      val ask = askText.also { askText = null }
       val why = LiveTalk(
         live, audio,
+        ask = ask,
         onHeard = { Hub.heard = it },
         onSaid = { Hub.reply = it },
         onSpeaking = { on ->

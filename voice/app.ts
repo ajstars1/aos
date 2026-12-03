@@ -139,7 +139,8 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
           agenda: agent.permissions.includes('read_agenda') && deps.agenda ? await deps.agenda() : undefined,
           nowLine: `The owner's local time (${deps.timeZone}) when this conversation began: ${new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: deps.timeZone }).format(at)}. For the time or date, always count from this; never use UTC or any other zone.`,
         })
-        const s = await deps.gemini.liveToken(liveInstruction(sys), agent, at, deps.aos ? declarations(agent.permissions) : [])
+        const tools = deps.aos ? declarations(agent.permissions) : []
+        const s = await deps.gemini.liveToken(liveInstruction(sys, tools.length > 0), agent, at, tools)
         log(`live ${agent.id} ${s.model}`)
         return json(200, { ...s, agent: publicAgent(agent) })
       }

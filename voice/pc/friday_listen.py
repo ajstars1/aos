@@ -18,6 +18,7 @@ AOS_WAKE_NAME (friday), AOS_PIPER_VOICE, AOS_WHISPER_MODEL (base.en).
 from __future__ import annotations
 
 import base64
+import warnings
 import json
 import math
 import os
@@ -266,6 +267,7 @@ def ask_bridge(text: str) -> tuple[str, str, str]:
 LIVE_URL = ("wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha."
             "GenerativeService.BidiGenerateContentConstrained?access_token=")
 END_TOOL = "end_conversation"
+BARGE_IN_RMS = float(os.environ.get("AOS_BARGE_IN_RMS", "0.12"))
 
 
 def bridge_post(path: str, body: dict, timeout: float = 20) -> tuple[int, bytes]:
@@ -290,7 +292,7 @@ class Player:
         if os.environ.get("AOS_MUTE") == "1":
             return
         if self.proc is None or self.proc.poll() is not None:
-            self.proc = subprocess.Popen(["pw-play", "--rate", "24000", "--channels", "1", "--format", "s16", "-"],
+            self.proc = subprocess.Popen(["pw-play", "--raw", "--rate", "24000", "--channels", "1", "--format", "s16", "-"],
                                          stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.until = max(self.until, time.time()) + len(pcm) / 48000
         try:
@@ -319,6 +321,7 @@ class Player:
 def live_talk(mic: "Mic", prefix: list[bytes], rx: re.Pattern[str], quiet_s: float = 9.0) -> str:
     """One Live conversation. Returns why it ended; 'no_live' when the bridge has no Gemini key."""
     from websockets.sync.client import connect  # in the venv
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
 
     code, body = bridge_post("/v1/live", {})
     if code != 200:
@@ -383,6 +386,7 @@ def live_talk(mic: "Mic", prefix: list[bytes], rx: re.Pattern[str], quiet_s: flo
                     state["said"] += said
                 if sc.get("turnComplete"):
                     if state["said"].strip():
+                        state["checked"] = True  # it answered, so the call was for us
                         log(f"heard {state['heard'].strip()!r} -> {agent['name']}: {state['said'].strip()!r}")
                         notify(agent["name"], state["said"].strip())
                     state["heard"] = state["said"] = ""
@@ -408,10 +412,14 @@ def live_talk(mic: "Mic", prefix: list[bytes], rx: re.Pattern[str], quiet_s: flo
         while not state["end"]:
             c = mic.read(timeout=0.2)
             if c is not None:
+                # Echo guard: while Friday talks (and 0.5 s after), Gemini gets silence unless you are clearly
+                # louder than the leak from the earphones or a phone nearby, so it never answers itself.
+                if time.time() < player.until + 0.5 and rms(c) < BARGE_IN_RMS:
+                    c = bytes(len(c))
                 try:
                     with lock:
                         if state["ready"]:
-                            ws.send(audio_msg(c))  # headset: no echo, so the mic stays open and you can cut in
+                            ws.send(audio_msg(c))
                         else:
                             held.append(c)
                 except Exception:  # noqa: BLE001

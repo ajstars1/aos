@@ -129,6 +129,8 @@ object LiveWire {
 class LiveTalk(
   private val live: LiveToken,
   private val prefix: List<ShortArray>,
+  /** Debug builds: a typed question sent once the session is ready. */
+  private val ask: String? = null,
   private val onHeard: (String) -> Unit,
   private val onSaid: (String) -> Unit,
   private val onSpeaking: (Boolean) -> Unit,
@@ -143,18 +145,51 @@ class LiveTalk(
   private val waiting = ArrayList<String>()
   @Volatile private var ready = false
   @Volatile private var lastActive = System.currentTimeMillis()
-  @Volatile private var playingUntil = 0L
+  @Volatile private var framesWritten = 0L
+  @Volatile private var lastAudioEnd = 0L
   @Volatile private var ending = false
   private var ws: WebSocket? = null
   private var heard = StringBuilder()
   private var said = StringBuilder()
+  private var turns = 0
 
   private val track: AudioTrack = AudioTrack.Builder()
     .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
     .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(LiveWire.OUT_RATE).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-    .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(LiveWire.OUT_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT), LiveWire.OUT_RATE))
+    .setBufferSizeInBytes(maxOf(AudioTrack.getMinBufferSize(LiveWire.OUT_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * 4, LiveWire.OUT_RATE * 2))
     .setTransferMode(AudioTrack.MODE_STREAM)
     .build()
+
+  // Gemini sends audio faster than it plays: a queue and one writer thread, so the socket reader never blocks.
+  private val outQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+  private val flushes = java.util.concurrent.atomic.AtomicInteger(0)
+  private val writer = Thread {
+    try {
+      while (true) {
+        val pcm = outQueue.take()
+        if (pcm.isEmpty()) break
+        val gen = flushes.get()
+        var off = 0
+        while (off < pcm.size && gen == flushes.get()) {
+          val n = track.write(pcm, off, minOf(4800, pcm.size - off))
+          if (n <= 0) break
+          off += n
+          framesWritten += n / 2
+        }
+      }
+    } catch (_: InterruptedException) {
+    }
+  }.apply { isDaemon = true; name = "aos-live-out" }
+
+  /** Friday's voice still coming out of the speaker (frames written but not played yet). */
+  private fun playing(): Boolean = framesWritten - (track.playbackHeadPosition.toLong() and 0xffffffffL) > 0 || outQueue.isNotEmpty()
+
+  /** Echo guard: while she talks and for 0.7 s after, the mic sends silence, so she never hears herself. */
+  private fun guarded(): Boolean {
+    val now = System.currentTimeMillis()
+    if (playing()) { lastAudioEnd = now; return true }
+    return now - lastAudioEnd < 700
+  }
 
   private fun send(text: String) {
     synchronized(waiting) {
@@ -185,16 +220,20 @@ class LiveTalk(
     ws?.send(LiveWire.setup(live.model))
     // What was said with the wake word goes first.
     for (c in prefix) send(LiveWire.audio(pcmBytes(c)))
+    ask?.let { send(JSONObject().put("realtimeInput", JSONObject().put("text", it)).toString()) }
 
     track.play()
+    writer.start()
     val min = AudioRecord.getMinBufferSize(LiveWire.IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-    // VOICE_COMMUNICATION turns on the phone's echo cancelling, so Gemini doesn't hear itself.
-    val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, LiveWire.IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, LiveWire.IN_RATE))
+    // VOICE_RECOGNITION: clean audio and no call-mode routing (that made her voice thin and choppy).
+    // Echo is handled by the guard below instead.
+    val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, LiveWire.IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, LiveWire.IN_RATE))
     val aec = if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(mic.audioSessionId)?.apply { enabled = true } else null
     val ns = if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(mic.audioSessionId)?.apply { enabled = true } else null
     val pump: Job = scope.launch(Dispatchers.IO) {
       mic.startRecording()
       val buf = ShortArray(LiveWire.IN_RATE / 20) // 50 ms
+      var wasTalking = false
       while (isActive && !done.isCompleted) {
         val n = mic.read(buf, 0, buf.size)
         if (n <= 0) continue
@@ -202,9 +241,11 @@ class LiveTalk(
         for (i in 0 until n) sum += (buf[i] / 32768.0) * (buf[i] / 32768.0)
         val rms = sqrt(sum / n).toFloat()
         withContext(Dispatchers.Main) { onLevel(minOf(1f, rms * 12f)) }
-        // While Gemini talks, only clearly louder speech goes up (to cut in); echo stays home.
-        val talking = System.currentTimeMillis() < playingUntil
-        send(LiveWire.audio(pcmBytes(if (talking && rms < 0.06f) ShortArray(n) else buf, n)))
+        // The phone's own speaker is loud and close: while she talks Gemini hears silence (no cutting in by voice).
+        val talking = guarded()
+        if (talking != wasTalking) { wasTalking = talking; withContext(Dispatchers.Main) { onSpeaking(talking) } }
+        send(LiveWire.audio(pcmBytes(if (talking) ShortArray(n) else buf, n)))
+        if (talking) lastActive = System.currentTimeMillis()
         val quiet = System.currentTimeMillis() - lastActive
         if (!talking && quiet > quietMs) done.complete("quiet")
       }
@@ -212,7 +253,9 @@ class LiveTalk(
     val why = try { done.await() } finally {
       pump.cancel()
       // Let a goodbye finish playing.
-      while (System.currentTimeMillis() < playingUntil) delay(100)
+      var waited = 0
+      while (playing() && waited++ < 150) delay(100)
+      outQueue.put(ByteArray(0))
       runCatching { mic.stop() }
       mic.release()
       aec?.release()
@@ -223,7 +266,7 @@ class LiveTalk(
       http.dispatcher.executorService.shutdown()
       withContext(Dispatchers.Main) { onSpeaking(false); onLevel(0f) }
     }
-    Log.i("aos-live", "ended: $why heard='$heard' said='$said'")
+    Log.i("aos-live", "ended: $why turns=$turns")
     return why
   }
 
@@ -235,16 +278,14 @@ class LiveTalk(
     }
     if (m.audio.isNotEmpty() || m.heard.isNotEmpty() || m.said.isNotEmpty() || m.calls.isNotEmpty()) lastActive = System.currentTimeMillis()
     if (m.interrupted) {
+      flushes.incrementAndGet()
+      outQueue.clear()
       track.pause(); track.flush(); track.play()
-      playingUntil = 0
+      framesWritten = (track.playbackHeadPosition.toLong() and 0xffffffffL)
       main.launch { onSpeaking(false) }
     }
     for (b64 in m.audio) {
-      val pcm = Base64.decode(b64, Base64.DEFAULT)
-      track.write(pcm, 0, pcm.size) // blocks only while the buffer is full; we're on OkHttp's reader thread
-      val ms = pcm.size / 2 * 1000L / LiveWire.OUT_RATE
-      playingUntil = maxOf(playingUntil, System.currentTimeMillis()) + ms
-      main.launch { onSpeaking(true) }
+      outQueue.put(Base64.decode(b64, Base64.DEFAULT))
     }
     if (m.heard.isNotEmpty()) {
       heard.append(m.heard)
@@ -257,6 +298,7 @@ class LiveTalk(
       main.launch { onSaid(s) }
     }
     if (m.turnComplete) {
+      if (said.isNotBlank()) { turns++; Log.i("aos-live", "turn $turns heard='${heard.toString().trim()}' said='${said.toString().trim()}'") }
       heard = StringBuilder()
       said = StringBuilder()
       if (ending) done.complete("ended")

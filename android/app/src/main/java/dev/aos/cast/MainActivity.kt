@@ -144,6 +144,8 @@ class MainActivity : ComponentActivity() {
     val token = data.getQueryParameter("token").orEmpty()
     if (url.startsWith("http://") || url.startsWith("https://")) vm.save(url, token)
     if (data.getQueryParameter("listen") == "1") toggleAlways(true)
+    // Debug builds only: aoscast://setup?ask=... types a question into a Live session (tests without a voice).
+    data.getQueryParameter("ask")?.takeIf { BuildConfig.DEBUG && it.isNotBlank() }?.let { WakeService.ask(this, it) }
   }
 
   private fun orb() {

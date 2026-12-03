@@ -53,8 +53,9 @@ export function liveVoiceFor(agent: Persona): string {
   return agent.voice.live ?? (g && !g.startsWith('voice_') ? g : undefined) ?? ROLE_VOICE[agent.role] ?? 'Kore'
 }
 
+/** Gemini 3.8 TTS and Gemini 4 Live take any voice id (classic, extended library, designed) in `voice`. */
 function voiceConfig(id: string): Record<string, unknown> {
-  return id.startsWith('voice_') ? { voice: id } : { prebuiltVoiceConfig: { voiceName: id } }
+  return { voice: id.startsWith('voice_') ? id : id.toLowerCase() }
 }
 
 /** How to say it, for the 3.8 TTS style field (never read aloud): short, from the persona's first sentence. */
@@ -143,19 +144,24 @@ export function gemini(apiKey: string, deps: { generate?: Generate; mint?: Mint 
 // From Lucius ROOM_WAYS / LIVE_WAYS, cut down to talk plus the few aos tools.
 const LIVE_WAYS = `This is a live conversation, out loud, on the owner's phone or computer. Keep each turn short and leave room; the owner can cut in.
 The microphone stays open between questions, so you hear more than what is meant for you. Talk that is not for you (someone else in the room, a phone call, a laugh, a fragment, noise) gets no reply at all. If you cannot tell whether it is for you, stay silent.
-When the owner is done or wants quiet (stop, quiet, enough, that's all, goodbye, not now, going to sleep), call ${END_TOOL} at once, after two words at most or none.
+When the owner is done or wants quiet (stop, shut down, quiet, enough, that's all, goodbye, bye, not now, going to sleep, bas, band karo, chup), call ${END_TOOL} at once, after two words at most or none.
 The owner speaks English, Hindi and Hinglish (India); understand all three.
-When you have aos tools, use them for anything about his tasks, agenda, drafts or the runner instead of guessing; say one short line while you look. You cannot send, approve or delete anything: for that, tell him to approve it in aos.`
+Answer, then stop and wait in silence. Never fill silence: no "standing by", "still here", "waiting" or "checking" unless you are calling a tool at that moment.
+If you ever hear your own words come back (an echo of what you just said), ignore it completely.
+You cannot send, approve or delete anything: for that, tell him to approve it in aos.`
 
-export function liveInstruction(systemPrompt: string): string {
-  return `${systemPrompt}\n\n${LIVE_WAYS}`
+const WITH_TOOLS = `Use your aos tools for anything about his tasks, agenda, drafts or the runner instead of guessing; say one short line while you look.`
+const NO_TOOLS = `You have no access to his tasks, agenda or calendar in this conversation. If he asks for them, say plainly in one line that aos isn't connected to you yet; never pretend to look.`
+
+export function liveInstruction(systemPrompt: string, hasTools = false): string {
+  return `${systemPrompt}\n\n${LIVE_WAYS}\n${hasTools ? WITH_TOOLS : NO_TOOLS}`
 }
 
 /** The session settings locked into the token (from Lucius liveConfig): audio out, transcripts both ways, end + the given aos tools. */
 export function liveConfig(instruction: string, voice: string, name: string, tools: Array<Record<string, unknown>> = []): Record<string, unknown> {
   return {
     responseModalities: ['AUDIO'],
-    speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+    speechConfig: { voiceConfig: voiceConfig(voice) },
     systemInstruction: { parts: [{ text: instruction }] },
     tools: [
       {
