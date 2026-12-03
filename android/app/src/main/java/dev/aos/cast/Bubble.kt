@@ -61,7 +61,8 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
     val glp = WindowManager.LayoutParams(
       WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-      baseFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+      // Keep the screen on while he talks; the flag goes when the window is removed at the end.
+      baseFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
       PixelFormat.TRANSLUCENT,
     ).apply {
       if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
