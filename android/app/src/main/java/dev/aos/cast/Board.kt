@@ -61,6 +61,28 @@ private fun list(board: JSONObject?, key: String): List<JSONObject> {
   return (0 until a.length()).mapNotNull { a.optJSONObject(it) }
 }
 
+private fun due(t: JSONObject): String {
+  val d = t.optString("due_at")
+  if (d.isBlank() || d == "null") return ""
+  return runCatching {
+    val at = java.time.OffsetDateTime.parse(d).atZoneSameInstant(java.time.ZoneId.systemDefault())
+    "due " + at.format(java.time.format.DateTimeFormatter.ofPattern("d MMM, h:mm a"))
+  }.getOrDefault("due " + d.take(10))
+}
+
+/** Open tasks as Overdue / Today / Later / No date (done and skipped left out). */
+private fun taskGroups(tasks: List<JSONObject>): List<Pair<String, List<JSONObject>>> {
+  val now = java.time.ZonedDateTime.now()
+  val endOfToday = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
+  val open = tasks.filter { it.optString("status") !in setOf("done", "skipped") }
+  fun at(t: JSONObject) = runCatching { java.time.OffsetDateTime.parse(t.optString("due_at")).toZonedDateTime() }.getOrNull()
+  val overdue = open.filter { at(it)?.isBefore(now) == true }.sortedBy { at(it) }
+  val today = open.filter { at(it)?.let { d -> !d.isBefore(now) && d.isBefore(endOfToday) } == true }.sortedBy { at(it) }
+  val later = open.filter { at(it)?.isBefore(endOfToday) == false }.sortedBy { at(it) }
+  val none = open.filter { at(it) == null }
+  return listOf("Overdue" to overdue, "Today" to today, "Later" to later, "No date" to none)
+}
+
 private fun voice(board: JSONObject?): List<String> {
   val a = board?.opt("voice") as? JSONArray ?: return emptyList()
   return (0 until a.length()).map { a.optString(it) }
@@ -75,9 +97,21 @@ fun Board() {
   var tab by remember { mutableIntStateOf(0) }
   var reload by remember { mutableIntStateOf(0) }
   var busy by remember { mutableStateOf<Int?>(null) }
+  var loading by remember { mutableStateOf(true) }
+  // Load, and keep retrying every 5 s while it fails (the bridge may be restarting, or the phone off home Wi-Fi).
   LaunchedEffect(reload) {
-    error = null
-    data = try { Hub.bridge().board() } catch (e: Exception) { error = e.message; data }
+    loading = true
+    while (true) {
+      try {
+        data = Hub.bridge().board(); error = null
+        if (reload == 0 && approvals(data).isEmpty()) tab = 1
+        break
+      } catch (e: Exception) {
+        error = "${e.message ?: "no answer"} (from ${Hub.url}). Retrying…"
+        kotlinx.coroutines.delay(5_000)
+      }
+    }
+    loading = false
   }
   Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -95,7 +129,14 @@ fun Board() {
         )
       }
     }
-    error?.let { Text("Couldn't load: $it", color = No, fontSize = 12.sp) }
+    error?.let {
+      Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(14.dp)).background(Card).padding(12.dp)) {
+        Text("Can't reach aos", color = No, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        Text(it, color = Dim, fontSize = 12.sp)
+        Text("Check: same Wi-Fi as the PC, and the bridge address in Settings.", color = Dim, fontSize = 12.sp)
+      }
+    }
+    if (loading && data == null && error == null) Text("Loading…", color = Dim, fontSize = 13.sp)
     Spacer(Modifier.height(8.dp))
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
       when (tab) {
@@ -124,15 +165,36 @@ fun Board() {
           }
         }
         1 -> {
-          val agenda = data?.opt("agenda")
-          if (agenda is String && agenda.isNotBlank()) item {
-            Text(agenda, color = Fg, fontSize = 13.sp, modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(Card).padding(12.dp))
-          }
-          items(list(data, "tasks")) { t ->
-            Text(
-              "#${t.optInt("id")} ${t.optString("title")}\n${t.optString("venture")} · ${t.optString("owner")} · ${t.optString("status")}${t.optString("due_at").take(10).let { if (it.isNotBlank() && it != "null") " · due $it" else "" }}",
-              color = Fg, fontSize = 13.sp,
-            )
+          val groups = taskGroups(list(data, "tasks"))
+          if (data != null && groups.all { it.second.isEmpty() }) item { Text("No open tasks.", color = Dim, fontSize = 14.sp) }
+          for ((label, rows) in groups) {
+            if (rows.isEmpty()) continue
+            item(key = label) { Text("$label (${rows.size})", color = if (label == "Overdue") No else Dim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp)) }
+            items(rows, key = { "t" + it.optInt("id") }) { t ->
+              val id = t.optInt("id")
+              Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Card).padding(12.dp)) {
+                Text("#$id ${t.optString("title")}", color = Fg, fontSize = 14.sp)
+                Text(
+                  listOf(t.optString("venture"), t.optString("owner"), t.optString("status"), due(t)).filter { it.isNotBlank() && it != "null" }.joinToString(" · "),
+                  color = Dim, fontSize = 12.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
+                  listOf(false, true).forEach { skip ->
+                    Text(
+                      if (skip) "Skip" else "Done", color = Fg, fontSize = 13.sp,
+                      modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(if (skip) Color(0xFF2A2D33) else Yes)
+                        .clickable(enabled = busy == null) {
+                          busy = id
+                          scope.launch {
+                            try { Hub.bridge().closeTask(id, skip) } catch (e: Exception) { error = e.message }
+                            busy = null; reload++
+                          }
+                        }.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                  }
+                }
+              }
+            }
           }
         }
         else -> {

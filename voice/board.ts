@@ -38,11 +38,16 @@ export async function board(owner: AosCall, voice: VoiceLines) {
   const [agenda, approvals, tasks, runs, activity] = await Promise.all([
     safe(owner('agenda', { days: 1 })),
     safe(owner('approval_list', { status: 'pending' })),
-    safe(owner('task_list', { limit: 60 })),
+    safe(owner('task_list', { limit: 200 })),
     safe(owner('runs_recent', { limit: 20 })),
     safe(owner('activity_recent', { days: 3 })),
   ])
   return { agenda, approvals, tasks, runs, activity, voice: voice.recent() }
+}
+
+/** His tap on Done or Skip in the app's board. */
+export async function closeTask(owner: AosCall, id: number, skip: boolean): Promise<string> {
+  return owner('task_done', { id, skipped: skip, note: `(${skip ? 'skipped' : 'done'} from the aos cast app)` })
 }
 
 export async function decide(owner: AosCall, id: number, decision: 'approved' | 'rejected'): Promise<string> {

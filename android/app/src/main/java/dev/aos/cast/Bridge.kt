@@ -169,6 +169,21 @@ class Bridge(private val baseUrl: String, private val token: String) {
     }
   }
 
+  /** His tap on Done / Skip for an aos task. */
+  suspend fun closeTask(id: Int, skip: Boolean): String = withContext(Dispatchers.IO) {
+    val c = open("/v1/task")
+    try {
+      c.requestMethod = "POST"
+      c.doOutput = true
+      c.setRequestProperty("Content-Type", "application/json")
+      c.outputStream.use { it.write(JSONObject().put("id", id).put("action", if (skip) "skip" else "done").toString().toByteArray()) }
+      check(c)
+      JSONObject(c.inputStream.bufferedReader().readText()).optString("text")
+    } finally {
+      c.disconnect()
+    }
+  }
+
   /** Pending aos approvals, for the overlay pop-up. */
   suspend fun approvalsPending(): List<Approval> = withContext(Dispatchers.IO) {
     val c = open("/v1/approvals")

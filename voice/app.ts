@@ -19,7 +19,7 @@ import { CALLS_OFF_WAYS, PHONE_WAYS, phoneDeclarations } from './phone'
 import { type AosHand, HAND_TOOLS } from './hand'
 import { unbackedClaim } from './claims'
 import { type Settings, settingOf } from './settings'
-import { board, decide, voiceLines } from './board'
+import { board, closeTask, decide, voiceLines } from './board'
 import { dayMemory } from './memory'
 import { noLog, type VoiceLog } from './discord-log'
 
@@ -57,6 +57,7 @@ const Device = z.string().trim().max(24).regex(/^[\w .-]*$/).optional()
 const LiveBody = z.object({ agent: z.string().max(32).optional(), device: Device })
 const Session = z.string().regex(/^[a-f0-9]{12}$/)
 const LogBody = z.object({ session: Session, kind: z.enum(['heard', 'said', 'end', 'error', 'tool']), text: z.string().max(1500) })
+const TaskBody = z.object({ id: z.number().int().positive(), action: z.enum(['done', 'skip']) })
 const DecideBody = z.object({ id: z.number().int().positive(), decision: z.enum(['approved', 'rejected']), by: z.enum(['tap', 'voice']).default('tap') })
 const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}), session: Session.optional(), typed: z.boolean().optional() })
 
@@ -166,6 +167,25 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
       if (req.method === 'GET' && url.pathname === '/v1/board') {
         if (!deps.owner) return json(503, { error: 'aos_not_connected' })
         return json(200, await board(deps.owner, lines))
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/task') {
+        if (!deps.owner) return json(503, { error: 'aos_not_connected' })
+        if (limited()) return json(429, { error: 'rate_limited' })
+        let raw: unknown
+        try {
+          raw = await req.json()
+        } catch {
+          return json(400, { error: 'bad_json' })
+        }
+        const b = TaskBody.safeParse(raw)
+        if (!b.success) return json(400, { error: 'bad_request' })
+        try {
+          const text = await closeTask(deps.owner, b.data.id, b.data.action === 'skip')
+          lines.add(`✅ task #${b.data.id} ${b.data.action === 'skip' ? 'skipped' : 'done'} (tap in the app)`)
+          return json(200, { text })
+        } catch (e) {
+          return json(502, { error: e instanceof Error ? e.message : 'aos_failed' })
+        }
       }
       if (req.method === 'GET' && url.pathname === '/v1/approvals') {
         if (!deps.owner) return json(503, { error: 'aos_not_connected' })
