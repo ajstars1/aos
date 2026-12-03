@@ -171,6 +171,11 @@ class LiveTalk(
   // Where his words stood when each of Friday's turns finished (turn number -> mark).
   private val turnEnds = java.util.concurrent.ConcurrentHashMap<Int, Int>()
   fun turnEndMark(turn: Int): Int? = turnEnds[turn]
+  private val turnEndTimes = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+  fun turnEndTime(turn: Int): Long? = turnEndTimes[turn]
+  /** His voiced mic audio (last ~10 s), for the voiceprint check on a spoken answer. */
+  private val voiced = java.util.ArrayDeque<Pair<Long, ShortArray>>()
+  fun voiceSince(at: Long): List<ShortArray> = synchronized(voiced) { voiced.filter { it.first >= at }.map { it.second } }
   fun heardSince(mark: Int): String = synchronized(allHeard) { allHeard.substring(mark.coerceIn(0, allHeard.length)) }
   @Volatile private var checked = false // was the first thing heard really for us?
 
@@ -268,7 +273,10 @@ class LiveTalk(
         send(LiveWire.audio(pcmBytes(if (talking) ShortArray(n) else buf, n)))
         if (talking) lastActive = System.currentTimeMillis()
         // His own voice keeps the conversation open too (transcripts lag, and a long sentence can outlast the timer).
-        if (!talking && rms > SPEECH_RMS) lastActive = System.currentTimeMillis()
+        if (!talking && rms > SPEECH_RMS) {
+          lastActive = System.currentTimeMillis()
+          synchronized(voiced) { voiced.add(lastActive to buf.copyOf(n)); while (voiced.size > 200) voiced.removeFirst() }
+        }
         val quiet = System.currentTimeMillis() - lastActive
         if (!talking && quiet > quietMs && System.currentTimeMillis() > holdUntil) done.complete("quiet")
       }
@@ -364,6 +372,7 @@ class LiveTalk(
         checked = true
         turns++
         turnEnds[turns] = heardMark
+        turnEndTimes[turns] = System.currentTimeMillis()
         val h = heard.toString().trim()
         val s = said.toString().trim()
         Log.i("aos-live", "turn $turns heard='$h' said='$s'")

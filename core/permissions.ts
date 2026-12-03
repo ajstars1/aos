@@ -8,7 +8,7 @@ export const PERMISSIONS = [
   'add_task', // add a task (no sending)
   'draft_message', // write a draft that waits for the owner's yes (never sends)
   'hand_off', // hand a job to the main aos agent on the PC (it keeps its own approval rules)
-  'phone', // run the owner's phone: calls (after his yes), music, alarms, timers, apps, torch
+  'phone', // run the owner's phone: calls (his plain request, or his yes when unclear), music, alarms, timers, apps, torch
 ] as const
 
 export type Permission = (typeof PERMISSIONS)[number]

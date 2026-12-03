@@ -57,7 +57,7 @@ const Device = z.string().trim().max(24).regex(/^[\w .-]*$/).optional()
 const LiveBody = z.object({ agent: z.string().max(32).optional(), device: Device })
 const Session = z.string().regex(/^[a-f0-9]{12}$/)
 const LogBody = z.object({ session: Session, kind: z.enum(['heard', 'said', 'end', 'error', 'tool']), text: z.string().max(1500) })
-const DecideBody = z.object({ id: z.number().int().positive(), decision: z.enum(['approved', 'rejected']) })
+const DecideBody = z.object({ id: z.number().int().positive(), decision: z.enum(['approved', 'rejected']), by: z.enum(['tap', 'voice']).default('tap') })
 const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}), session: Session.optional(), typed: z.boolean().optional() })
 
 function safeEqual(a: string, b: string): boolean {
@@ -190,8 +190,9 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
           const pending = await pendingApprovals(deps.owner)
           const asked = pending.find((a) => a.id === b.data.id)
           const text = await decide(deps.owner, b.data.id, b.data.decision)
-          log(`approval ${b.data.id} ${b.data.decision} by the owner's tap`)
-          lines.add(`✋ approval #${b.data.id} ${b.data.decision} (tap in the app)`)
+          const how = b.data.by === 'voice' ? 'by voice (his words + voiceprint, checked on the phone)' : 'by tap'
+          log(`approval ${b.data.id} ${b.data.decision} ${how}`)
+          lines.add(`✋ approval #${b.data.id} ${b.data.decision} ${how}`)
           // A cast setting (calls on/off) is applied here, by his tap, and nowhere else.
           const setting = asked ? settingOf(asked) : null
           let applied = ''
@@ -200,7 +201,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
             applied = `Calls are ${setting.on ? 'on' : 'off'} now.`
             log(`setting ${setting.key}=${setting.on ? 'on' : 'off'} applied by the owner's tap on #${b.data.id}`)
           }
-          await deps.hand?.notify(`[approval] Ayush tapped ${b.data.decision === 'approved' ? 'Approve' : 'Reject'} on #${b.data.id} on his phone.${applied ? ` ${applied}` : ''} If it was yours, carry on (or stop) and tell him in the DM, starting with "↩️".`)
+          await deps.hand?.notify(`[approval] Ayush ${b.data.decision} #${b.data.id} on his phone ${b.data.by === 'voice' ? 'by voice' : 'by tap'}.${applied ? ` ${applied}` : ''} If it was yours, carry on (or stop) and tell him in the DM, starting with "↩️".`)
           return json(200, { text, applied })
         } catch (e) {
           return json(502, { error: e instanceof Error ? e.message : 'aos_failed' })

@@ -106,8 +106,8 @@ object WakeLogic {
     return t in OUT
   }
 
-  private val YES = setOf("yes", "yeah", "yep", "yup", "ya", "haan", "han", "ha", "haa", "ok", "okay", "sure", "theek", "thik", "right", "correct", "ji")
-  private val NO = setOf("no", "nope", "nahi", "nahin", "na", "mat", "wait", "ruko", "cancel", "stop", "don't", "dont")
+  private val YES = setOf("yes", "yeah", "yep", "yup", "ya", "haan", "han", "ha", "haa", "ok", "okay", "sure", "theek", "thik", "right", "correct", "ji", "हाँ", "हां", "हा", "जी", "ठीक")
+  private val NO = setOf("no", "nope", "nahi", "nahin", "na", "mat", "wait", "ruko", "cancel", "stop", "don't", "dont", "नहीं", "नही", "ना", "मत", "रुको")
 
   /** A clear spoken yes, with no "no" in it ("haan kar do", "yes call", not "no wait"). */
   fun saidYes(transcript: String): Boolean {
@@ -127,8 +127,18 @@ object WakeLogic {
   }
 
   /** A short, clear yes on its own ("haan", "yes, call her"): at most 5 words, a yes word, no no-word, not his request again. */
+  private fun words(s: String) = s.lowercase().replace(Regex("[^a-z\u0900-\u097F' ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+  private val SEND_WORDS = setOf("send", "sent", "bhej", "bhejo", "bhejdo", "post", "भेज", "भेजो", "भेजदो", "पोस्ट")
+
+  /** For approvals that message other people: a short yes that names the action ("yes send", "haan bhej do"). */
+  fun namedYes(answer: String): Boolean {
+    val w = words(answer)
+    if (w.isEmpty() || w.size > 6 || w.any { it in NO }) return false
+    return w.any { it in YES } && w.any { it in SEND_WORDS }
+  }
+
   fun clearYes(answer: String, request: Set<String>): Boolean {
-    val w = answer.lowercase().replace(Regex("[^a-z' ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val w = words(answer)
     if (w.isEmpty() || w.size > 5) return false
     if (w.any { it in NO }) return false
     if (w.any { it in request && it != "call" } || w.any { it in NAME_WORDS }) return false

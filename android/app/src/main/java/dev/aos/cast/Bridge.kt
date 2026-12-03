@@ -154,13 +154,13 @@ class Bridge(private val baseUrl: String, private val token: String) {
   }
 
   /** The owner's own decision on an approval. Only ever called from a tap on a button, never from a voice. */
-  suspend fun decide(id: Int, approve: Boolean): String = withContext(Dispatchers.IO) {
+  suspend fun decide(id: Int, approve: Boolean, byVoice: Boolean = false): String = withContext(Dispatchers.IO) {
     val c = open("/v1/approval")
     try {
       c.requestMethod = "POST"
       c.doOutput = true
       c.setRequestProperty("Content-Type", "application/json")
-      c.outputStream.use { it.write(JSONObject().put("id", id).put("decision", if (approve) "approved" else "rejected").toString().toByteArray()) }
+      c.outputStream.use { it.write(JSONObject().put("id", id).put("decision", if (approve) "approved" else "rejected").put("by", if (byVoice) "voice" else "tap").toString().toByteArray()) }
       check(c)
       val o = JSONObject(c.inputStream.bufferedReader().readText())
       o.optString("applied").ifBlank { if (approve) "Approved." else "Rejected." }

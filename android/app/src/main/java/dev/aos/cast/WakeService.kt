@@ -52,6 +52,8 @@ class WakeService : Service() {
     private const val CHANNEL = "listening"
     private const val NOTE_ID = 7
     private const val RATE = 16000
+    /** Extra voiceprint similarity a wake needs before "call X" dials without asking. */
+    private const val STRICT_MARGIN = 0.1f
     const val WAKE = "friday"
 
     fun start(c: Context) {
@@ -94,12 +96,21 @@ class WakeService : Service() {
     if (!bubble.allowed()) return
     shownApprovals += a.id
     val solo = current == null
+    val related = a.channel == "aos-cast" || System.currentTimeMillis() - handedAt < 15 * 60_000
+    if (solo && related && !again) {
+      // Something he started by voice: open a conversation that reads it to him (hands-free), card included.
+      wakeScreen()
+      afterStart = null; readOnStart = a to (list.size - 1); wakeAgent = "operator"; forceCommand = true
+      return
+    }
     if (solo) {
       bubble.show("aos", 0xff8b7cf6)
       bubble.state("Needs your OK")
       wakeScreen()
     }
+    current?.let { if (spoken == null) readApproval(it, a, list.size - 1) }
     bubble.approval(a, list.size - 1) { yes ->
+      if (spoken?.a?.id == a.id) spoken = null
       scope.launch {
         val msg = runCatching { Hub.bridge().decide(a.id, yes) }.getOrElse { "That didn't go through: ${it.message}" }
         Log.i("aos-live", "approval #${a.id} ${if (yes) "approved" else "rejected"} by tap: $msg")
@@ -128,6 +139,7 @@ class WakeService : Service() {
    */
   private var awaiting: kotlinx.coroutines.Job? = null
   private fun awaitAos(agent: String) {
+    handedAt = System.currentTimeMillis()
     current?.finishAfterReply()
     awaiting?.cancel()
     awaiting = scope.launch {
@@ -144,8 +156,58 @@ class WakeService : Service() {
       }
     }
   }
+  @Volatile private var handedAt = 0L
+  @Volatile private var readOnStart: Pair<Approval, Int>? = null
   /** The agent a self-started session (aos's answer) talks as. */
   @Volatile private var wakeAgent: String? = null
+  /** The last wake's voice passed the strict check (threshold + margin): allows a direct call. */
+  @Volatile private var strongWake = false
+
+  /** An approval read out loud, waiting for his spoken answer in the next turn. */
+  private data class Spoken(val a: Approval, val turn: Int, val sends: Boolean)
+  @Volatile private var spoken: Spoken? = null
+
+  /** Read an approval out in the open conversation; his next turn (words + voiceprint) can decide it. */
+  private fun readApproval(t: LiveTalk, a: Approval, more: Int) {
+    val sends = a.channel != "aos-cast"
+    val what = a.draft.lines().firstOrNull { it.isNotBlank() && !it.startsWith("SEND AS") }?.take(160).orEmpty()
+    spoken = Spoken(a, t.turnCount, sends)
+    t.note(
+      "Read this aos approval to him in one sentence: #${a.id}, ${a.channel}${if (a.recipient.isNotBlank()) " to ${a.recipient}" else ""}: \"$what\"." +
+        (if (sends) " Say it messages ${a.recipient.ifBlank { "someone" }} and is riskier, so he must say \"yes send\" to approve, or tap." else " He can say yes, or tap.") +
+        (if (more > 0) " There are $more more in the app." else "") +
+        " Then stop. When he answers, say only \"one moment\": the phone decides it from his own voice, never you. Never say it is approved unless told so.",
+    )
+  }
+
+  /** His answer to a read-out approval: a clear (named, for sends) yes AND his voiceprint, else it stays for a tap. */
+  private suspend fun checkSpoken(t: LiveTalk) {
+    val s = spoken ?: return
+    val mark = t.turnEndMark(s.turn + 1) ?: return
+    val at = t.turnEndTime(s.turn + 1) ?: return
+    val answer = t.heardSince(mark).trim()
+    if (answer.isBlank()) return
+    spoken = null
+    val words = if (s.sends) WakeLogic.namedYes(answer) else WakeLogic.clearYes(answer, emptySet())
+    val audio = t.voiceSince(at)
+    val v = withContext(Dispatchers.IO) { loadSpk()?.let { Voiceprint.embed(loadModel(), it, RATE, WakeLogic.castGrammar(), audio) } }
+    val voice = voiceprint.verifies(v)
+    Log.i("aos-live", "spoken answer to #${s.a.id}: '$answer' words=$words voice=$voice (${audio.size} frames)")
+    val why = when {
+      !words -> if (s.sends) "he didn't say a clear \"yes send\"" else "that wasn't a clear yes"
+      !voice -> "his voice check didn't pass (too short or not clear)"
+      else -> null
+    }
+    if (why != null) {
+      currentSession?.let { runCatching { Hub.bridge().log(it, "tool", "approval #${s.a.id} not decided by voice: $why ('$answer')") } }
+      t.note("Approval #${s.a.id} was NOT approved: $why. It's still on the card: he can tap Approve. Tell him in one sentence.")
+      return
+    }
+    val msg = runCatching { Hub.bridge().decide(s.a.id, true, byVoice = true) }.getOrElse { "That didn't go through: ${it.message}" }
+    currentSession?.let { runCatching { Hub.bridge().log(it, "tool", "approval #${s.a.id} approved by voice: $msg ('$answer')") } }
+    withContext(Dispatchers.Main) { bubble.approvalHide() }
+    if (msg.startsWith("Calls are on")) t.refresh("calls on") else t.note("Approval #${s.a.id} is approved by his voice. Result: $msg Tell him in one short sentence.")
+  }
 
   @Suppress("DEPRECATION")
   private fun wakeScreen() {
@@ -367,6 +429,7 @@ class WakeService : Service() {
             Log.i("aos-voice", "not his voice: ignored")
             continue
           }
+          strongWake = voiceprint.verifies(v, STRICT_MARGIN)
         }
         if (call != null) { if (token != null && spare?.second === token) spare = null; handle(call, token) }
       }
@@ -394,6 +457,11 @@ class WakeService : Service() {
 
   /** A call came in, with the audio of what was said. Gemini Live when the bridge has a key, else the old way. */
   private suspend fun handle(audio: List<ShortArray>, pending: Deferred<LiveToken?>?) {
+    // Where this conversation came from: his voice, his tap, or the phone itself (aos's answer / an approval).
+    val selfStarted = wakeAgent != null
+    val byVoice = audio.isNotEmpty()
+    val strong = strongWake.also { strongWake = false }
+    phone.direct = { !selfStarted && askText == null && (!byVoice || strong) }
     withContext(Dispatchers.Main) {
       tones.startTone(ToneGenerator.TONE_PROP_ACK, 120)
       bubble.show(Hub.agent?.name ?: "Friday", Hub.agent?.color ?: 0xff3a7bd5)
@@ -450,11 +518,12 @@ class WakeService : Service() {
           }
         },
         // In order (the bridge pairs them into its memory of today's talk).
-        onTurn = { h, s -> if (session != null) scope.launch { runCatching { Hub.bridge().log(session, "heard", h.ifBlank { "(no words caught)" }); Hub.bridge().log(session, "said", s)?.let { fix -> Log.i("aos-live", "claim check: correction sent"); current?.note(fix) } } } },
+        onTurn = { h, s -> scope.launch { current?.let { checkSpoken(it) } }; if (session != null) scope.launch { runCatching { Hub.bridge().log(session, "heard", h.ifBlank { "(no words caught)" }); Hub.bridge().log(session, "said", s)?.let { fix -> Log.i("aos-live", "claim check: correction sent"); current?.note(fix) } } } },
       )
       current = talk
       currentSession = session
       afterStart?.let { n -> afterStart = null; scope.launch { delay(1_500); if (current === talk) talk.note(n) } }
+      readOnStart?.let { (a, more) -> readOnStart = null; scope.launch { delay(1_500); if (current === talk) withContext(Dispatchers.Main) { readApproval(talk, a, more) } } }
       phone.onAsk = { who -> bubble.callCard(who, { val r = phone.tapCall(); log("tool", "tap Call: $r") }, { phone.tapCancel(); log("tool", "tap Cancel") }) }
       phone.onDone = { bubble.callCardHide() }
       val why = try { talk.run(scope) } finally { current = null }

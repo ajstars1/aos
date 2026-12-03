@@ -25,6 +25,11 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
 
   private data class Pending(val name: String, val number: String, val turn: Int, val at: Long, val mark: Int, val asked: Set<String>)
   private var pending: Pending? = null
+  /**
+   * May this conversation dial straight away on "call X"? Set by the service: only when it was started by
+   * his own voice (strict voiceprint match on the wake) or his own tap; never typed, never self-started.
+   */
+  var direct: () -> Boolean = { false }
   /** Calls on/off from the bridge, per conversation: only his tap on an aos approval turns it on. */
   @Volatile var callsOn = false
 
@@ -100,40 +105,61 @@ class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
     // The model sometimes rewrites the name ("Mummy ji" for "mom"): also try his own words.
     val said = t.heardNow().lowercase().replace(Regex("[^a-z ]"), " ").split(Regex("\\s+"))
       .filter { it.length >= 2 && it !in setOf("call", "friday", "please", "to", "ko", "karo", "kar", "do", "phone", "can", "you", "the", "hey", "ok", "okay") }
-    val hit = findContact(name) ?: said.firstNotNullOfOrNull { findContact(it) }
+    val hits = candidates(name).ifEmpty { said.firstNotNullOfOrNull { w -> candidates(w).ifEmpty { null } } ?: emptyList() }
+    val hit = hits.firstOrNull()
       ?: return "NO MATCH: searched the phone's contacts for \"$name\"${if (said.isNotEmpty()) " and for his words \"${said.joinToString(" ")}\"" else ""}; none found. Say exactly that and ask how the contact is saved."
     val asked = (name.lowercase().split(Regex("[^a-z]+")) + said + listOf("call", "friday")).filter { it.isNotEmpty() }.toSet()
-    pending = Pending(hit.first, hit.second, t.turnCount, SystemClock.elapsedRealtime(), t.heardMark, asked)
+    val p0 = Pending(hit.first, hit.second, t.turnCount, SystemClock.elapsedRealtime(), t.heardMark, asked)
+    // Straight away when he plainly asked in this wake, one contact matches, and the wake was his.
+    val unique = hits.map { it.second.filter(Char::isDigit).takeLast(10) }.distinct().size == 1
+    var mine = ""
+    for (i in 0 until 8) { mine = t.heardSince(0); if (askedToCall(mine, hit.first, name)) break; kotlinx.coroutines.delay(250) }
+    val askedNow = askedToCall(mine, hit.first, name)
+    val direct = direct()
+    android.util.Log.i("aos-live", "call ${hit.first}: unique=$unique asked='${mine.take(80)}' ($askedNow) direct=$direct")
+    if (unique && askedNow && direct) return dial(p0, t) + " (straight away: he asked, one clear match)"
+    pending = p0
     t.holdUntil = System.currentTimeMillis() + 25_000
     onAsk?.invoke(hit.first)
     return "NOT CALLED YET. Found ${hit.first}. Ask him exactly \"calling ${hit.first}, ok?\", then stop and wait. Only after he says yes, call phone_call again with confirm true. He can also tap Call on the screen. Never say calling or connecting unless phone_call returns \"Calling\"."
   }
 
-  /** Best contact for a spoken name: exact, then starts with, then contains. Returns name to number. */
-  private fun findContact(spoken: String): Pair<String, String>? {
-    val q = spoken.trim().lowercase().replace(Regex("[^a-z0-9 ]"), " ").split(Regex("\\s+"))
-      .filter { it.isNotEmpty() && it !in setOf("my", "meri", "mere", "mera", "ji", "jee") }.joinToString(" ")
-    if (q.isEmpty()) return null
-    match(q)?.let { return it }
-    // "Mummy", "mother", "Mummy ji" when the phone has her as "Mom" (and the other way round)
-    val family = FAMILY.firstOrNull { g -> q.split(' ').any { it in g } } ?: return null
-    return family.firstNotNullOfOrNull { match(it, loose = false) }
+  /** "call" (or phone / lagao / karo) and the contact's name, or the name he used, in his own words this wake. */
+  private fun askedToCall(heard: String, contact: String, name: String): Boolean {
+    val w = heard.lowercase().replace(Regex("[^a-z ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }.toSet()
+    if (w.none { it in setOf("call", "phone", "ring", "dial", "lagao", "lagaao", "milao") }) return false
+    val names = (contact.lowercase().split(Regex("[^a-z]+")) + name.lowercase().split(Regex("[^a-z]+"))).filter { it.length >= 2 }.toSet()
+    val family = FAMILY.firstOrNull { g -> names.any { it in g } }.orEmpty()
+    return w.any { it in names || it in family }
   }
 
-  /** Exact, then a whole word; with [loose] also starts-with and contains. */
-  private fun match(q: String, loose: Boolean = true): Pair<String, String>? {
+  /** Every contact for a spoken name, best tier only: exact, else whole word, else starts-with/contains. */
+  private fun candidates(spoken: String): List<Pair<String, String>> {
+    val q = spoken.trim().lowercase().replace(Regex("[^a-z0-9 ]"), " ").split(Regex("\\s+"))
+      .filter { it.isNotEmpty() && it !in setOf("my", "meri", "mere", "mera", "ji", "jee") }.joinToString(" ")
+    if (q.isEmpty()) return emptyList()
+    val all = contacts()
+    android.util.Log.i("aos-live", "contacts: searching '$q' among ${all.size} numbers")
+    fun tier(x: String, loose: Boolean): List<Pair<String, String>> {
+      val exact = all.filter { it.first.lowercase() == x }
+      if (exact.isNotEmpty()) return exact
+      val word = all.filter { it.first.lowercase().split(' ').any { w -> w == x } }
+      if (word.isNotEmpty() || !loose) return word
+      return all.filter { it.first.lowercase().startsWith(x) }.ifEmpty { all.filter { it.first.lowercase().contains(x) } }
+    }
+    tier(q, true).let { if (it.isNotEmpty()) return it }
+    val family = FAMILY.firstOrNull { g -> q.split(' ').any { it in g } } ?: return emptyList()
+    return family.firstNotNullOfOrNull { f -> tier(f, false).ifEmpty { null } } ?: emptyList()
+  }
+
+  private fun contacts(): List<Pair<String, String>> {
     val all = mutableListOf<Pair<String, String>>()
     c.contentResolver.query(
       ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
       arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
       null, null, null,
     )?.use { cur -> while (cur.moveToNext()) all += (cur.getString(0) ?: "") to (cur.getString(1) ?: "") }
-    val named = all.filter { it.first.isNotBlank() && it.second.isNotBlank() }
-    android.util.Log.i("aos-live", "contacts: searching '$q' among ${named.size} numbers")
-    named.firstOrNull { it.first.lowercase() == q }?.let { return it }
-    named.firstOrNull { it.first.lowercase().split(' ').any { w -> w == q } }?.let { return it }
-    if (!loose) return null
-    return named.firstOrNull { it.first.lowercase().startsWith(q) } ?: named.firstOrNull { it.first.lowercase().contains(q) }
+    return all.filter { it.first.isNotBlank() && it.second.isNotBlank() }
   }
 
   companion object {

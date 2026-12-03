@@ -192,6 +192,8 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
     ) { yes -> card = null; decide(yes) }
   }
 
+  fun approvalHide() { card?.let { v -> (v.parent as? android.view.ViewGroup)?.removeView(v) }; card = null }
+
   private fun pill(label: String, title: String, yesText: String, noText: String, done: (Boolean) -> Unit): View? {
     val root = sheet ?: return null
     val pad = dp(14f).toInt()

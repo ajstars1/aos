@@ -50,6 +50,16 @@ class Voiceprint(private val c: Context) {
     return sim >= t
   }
 
+  /** Strict check for actions (a direct call, a spoken approval): a real embedding at threshold + [margin]. */
+  fun verifies(v: FloatArray?, margin: Float = 0f): Boolean {
+    val mean = prefs.getString("mean", null)?.split(',')?.map { it.toFloat() }?.toFloatArray() ?: return false
+    if (v == null || v.size != mean.size) return false
+    val sim = cos(norm(v), mean)
+    val t = prefs.getFloat("threshold", 0.45f) + margin
+    Log.i("aos-voice", "strict check: similarity $sim (needs $t)")
+    return sim >= t
+  }
+
   companion object {
     const val NEEDED = 5
 

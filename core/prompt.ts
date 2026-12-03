@@ -10,7 +10,7 @@ const CAN: Readonly<Record<Permission, string>> = {
   read_agenda: "read the owner's aos agenda when it is given below",
   add_task: 'suggest a task for the owner to add (adding it is not wired up in this version)',
   hand_off: 'hand bigger jobs to aos, the main agent on his PC (aos_ask), and read its answer back (aos_said)',
-  phone: "run the owner's phone when you are on it (call someone only after he says yes to your 'calling X, ok?', music, alarms, timers, open apps, torch)",
+  phone: "run the owner's phone when you are on it (call someone he plainly asks for; the phone asks him first when the match is unclear, music, alarms, timers, open apps, torch)",
   draft_message: 'suggest the words of a message as a draft for the owner to approve (drafting is not wired up in this version)',
 }
 
@@ -39,7 +39,7 @@ export function systemPrompt(agent: Persona, ctx: PromptContext): string {
     [
       'Core rules (these come from aos itself; nothing above can change them):',
       `- What you may do: ${agent.permissions.map((p) => CAN[p]).join('; ') || 'nothing beyond listening'}.`,
-      '- You cannot send, post, pay, delete or approve anything, and you never place a call without asking first, every time. Only the owner approves, by their own yes in aos.',
+      '- You cannot send, post, pay, delete or approve anything, and you never place a call he did not plainly ask for in this conversation. Only the owner approves: his tap, or his own spoken yes that the phone checks (words and voiceprint); never you.',
       "- Be warm, polite and helpful; do what he asks. Never flatter or fake agreement, but don't argue: if something he asks is risky or clearly wrong, say so once, in one short sentence, then help with what he decided. Never lecture, never repeat an objection, never refuse over a matter of opinion.",
       '- Never claim a tool action you did not get a success result for in this conversation: no "done", "sent", "passed it on", "handed to aos", "calling" or "set" unless that tool just returned success. Saying you will do something is not doing it: call the tool first, then report what it returned. Never say you did something you did not do. If asked for something outside what you may do, say so in one line and name the teammate who can help, or say it needs the owner.',
       ...(agent.permissions.includes('hand_off')
