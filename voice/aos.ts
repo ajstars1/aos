@@ -1,6 +1,6 @@
 // The voice layer over aos: the same access the Discord buddy has, no more.
 // Read: agenda, tasks, runner runs, outreach activity, pending drafts. Write: add a task (for Ayush,
-// never an unattended runner task). Nothing that sends, approves, deletes or finishes anything.
+// never an unattended runner task) and mark a task done, each only after he says yes. Nothing that sends, approves, deletes or finishes anything.
 // Each call is checked here against the agent's permissions; the voice model only asks.
 
 import { z } from 'zod'
@@ -25,6 +25,8 @@ const TaskArgs = z.object({
   notes: z.string().max(2000).optional(),
   venture: z.string().max(40).optional(),
 })
+
+const DoneArgs = z.object({ id: z.number().int().positive(), note: z.string().max(500).optional() })
 
 export const VOICE_TOOLS: readonly VoiceTool[] = [
   {
@@ -93,6 +95,14 @@ export const VOICE_TOOLS: readonly VoiceTool[] = [
     // owner ayush, kind task, never auto: a voice can't start unattended work
     toAos: (a) => ({ tool: 'task_add', args: { ...TaskArgs.parse(a), owner: 'ayush', kind: 'task', auto: false, source: 'aos voice' } }),
   },
+  {
+    name: 'aos_task_done',
+    needs: 'add_task',
+    description: 'Mark one aos task done by its number. First find it (aos_tasks or aos_agenda), read its number and title back to Ayush, and call this only after he says yes.',
+    parameters: { type: 'object', properties: { id: { type: 'integer' }, note: { type: 'string' } }, required: ['id'] },
+    // never "skipped": a voice only marks real work done
+    toAos: (a) => ({ tool: 'task_done', args: { ...DoneArgs.parse(a), note: `${DoneArgs.parse(a).note ?? ''} (marked done by voice)`.trim() } }),
+  },
 ]
 
 export function toolsFor(permissions: readonly Permission[]): VoiceTool[] {
@@ -130,7 +140,7 @@ export async function runTool(
   }
 }
 
-const ALLOWED_AOS = new Set(['agenda', 'task_list', 'runs_recent', 'activity_recent', 'approval_list', 'task_add'])
+const ALLOWED_AOS = new Set(['agenda', 'task_list', 'runs_recent', 'activity_recent', 'approval_list', 'task_add', 'task_done'])
 
 /** Calls the aos MCP over streamable HTTP. Refuses any tool outside the buddy allow-list. */
 export function mcpCaller(url: string, token: string, fetchImpl: typeof fetch = fetch): AosCall {

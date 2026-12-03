@@ -150,7 +150,7 @@ Answer, then stop and wait in silence. Never fill silence: no "standing by", "st
 If you ever hear your own words come back (an echo of what you just said), ignore it completely.
 You cannot send, approve or delete anything: for that, tell him to approve it in aos.`
 
-const WITH_TOOLS = `Use your aos tools for anything about his tasks, agenda, drafts or the runner instead of guessing; say one short line while you look.`
+const WITH_TOOLS = `Use your aos tools for anything about his tasks, agenda, drafts or the runner instead of guessing; say one short line while you look. Summarise out loud: the few things that matter today first, counts for the rest, never read a long list. Adding a task or marking one done changes aos: say what you will do and do it only after he says yes.`
 const NO_TOOLS = `You have no access to his tasks, agenda or calendar in this conversation. If he asks for them, say plainly in one line that aos isn't connected to you yet; never pretend to look.`
 
 export function liveInstruction(systemPrompt: string, hasTools = false): string {

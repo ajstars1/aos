@@ -15,7 +15,7 @@ describe('voice tools over aos', () => {
     expect(toolsFor(['chat', 'read_agenda']).map((t) => t.name)).not.toContain('aos_add_task')
     expect(toolsFor(['chat', 'read_agenda', 'add_task']).map((t) => t.name)).toContain('aos_add_task')
     for (const d of declarations(['chat', 'read_agenda', 'add_task', 'draft_message'])) {
-      expect(String(d.name)).toMatch(/^aos_(agenda|tasks|runs|activity|drafts|add_task)$/)
+      expect(String(d.name)).toMatch(/^aos_(agenda|tasks|runs|activity|drafts|add_task|task_done)$/)
     }
   })
 
@@ -33,6 +33,14 @@ describe('voice tools over aos', () => {
     expect(r.ok).toBe(true)
     expect(calls[0]).toEqual({ tool: 'task_add', args: { title: 'Call the vet', owner: 'ayush', kind: 'task', auto: false, source: 'aos voice' } })
     expect((await runTool(fake, ['add_task'], 'aos_add_task', { title: 'x' })).ok).toBe(false) // too short
+  })
+
+  test('task done: by id only, never skipped, refused without add_task', async () => {
+    calls.length = 0
+    expect((await runTool(fake, ['read_agenda'], 'aos_task_done', { id: 14 })).ok).toBe(false)
+    expect((await runTool(fake, ['add_task'], 'aos_task_done', { id: 14, skipped: true })).ok).toBe(true)
+    expect(calls[0]).toEqual({ tool: 'task_done', args: { id: 14, note: '(marked done by voice)' } })
+    expect((await runTool(fake, ['add_task'], 'aos_task_done', { id: 'all' })).ok).toBe(false)
   })
 
   test('without aos connected it says so', async () => {
