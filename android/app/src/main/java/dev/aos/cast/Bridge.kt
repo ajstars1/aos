@@ -1,0 +1,141 @@
+package dev.aos.cast
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class Voice(val locale: String, val pitch: Float, val rate: Float)
+
+data class Agent(
+  val id: String,
+  val name: String,
+  val role: String,
+  val job: String,
+  val color: Long,
+  val voice: Voice,
+)
+
+data class CastInfo(
+  val flavor: String,
+  val agents: List<Agent>,
+  val warnings: List<String>,
+  val dailyUsd: Double,
+  val spentTodayUsd: Double,
+)
+
+/** One NDJSON line from POST /v1/turn. */
+sealed interface TurnEvent {
+  data class Routed(
+    val agent: Agent,
+    val tier: String,
+    val model: String,
+    val reasons: List<String>,
+  ) : TurnEvent
+
+  data class Replied(val text: String, val costUsd: Double, val ms: Long, val spentTodayUsd: Double) : TurnEvent
+
+  data class Failed(val message: String) : TurnEvent
+}
+
+class BridgeException(message: String) : IOException(message)
+
+/** Parsing lives apart from the network so unit tests can run it on the JVM. */
+object Wire {
+  fun color(hex: String): Long =
+    if (Regex("^#[0-9a-fA-F]{6}$").matches(hex)) 0xFF000000L or hex.substring(1).toLong(16) else 0xFF8A8A8AL
+
+  fun agent(o: JSONObject): Agent {
+    val v = o.getJSONObject("voice")
+    return Agent(
+      id = o.getString("id"),
+      name = o.getString("name"),
+      role = o.getString("role"),
+      job = o.optString("job"),
+      color = color(o.optString("color")),
+      voice = Voice(v.optString("locale", "en-IN"), v.optDouble("pitch", 1.0).toFloat(), v.optDouble("rate", 1.0).toFloat()),
+    )
+  }
+
+  fun cast(body: String): CastInfo {
+    val o = JSONObject(body)
+    val agents = o.getJSONArray("agents")
+    val warnings = o.optJSONArray("warnings")
+    val budget = o.getJSONObject("budget")
+    return CastInfo(
+      flavor = o.optString("flavor"),
+      agents = (0 until agents.length()).map { agent(agents.getJSONObject(it)) },
+      warnings = (0 until (warnings?.length() ?: 0)).map { warnings!!.getString(it) },
+      dailyUsd = budget.optDouble("dailyUsd"),
+      spentTodayUsd = budget.optDouble("spentTodayUsd"),
+    )
+  }
+
+  fun event(line: String): TurnEvent? {
+    if (line.isBlank()) return null
+    val o = JSONObject(line)
+    return when (o.optString("type")) {
+      "route" -> {
+        val r = o.optJSONArray("reasons")
+        TurnEvent.Routed(
+          agent = agent(o.getJSONObject("agent")),
+          tier = o.optString("tier"),
+          model = o.optString("model"),
+          reasons = (0 until (r?.length() ?: 0)).map { r!!.getString(it) },
+        )
+      }
+      "reply" -> TurnEvent.Replied(o.getString("text"), o.optDouble("costUsd"), o.optLong("ms"), o.optDouble("spentTodayUsd"))
+      "error" -> TurnEvent.Failed(o.optString("message", "error"))
+      else -> null
+    }
+  }
+}
+
+class Bridge(private val baseUrl: String, private val token: String) {
+  private fun open(path: String): HttpURLConnection {
+    val c = URL(baseUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
+    c.setRequestProperty("Authorization", "Bearer $token")
+    c.connectTimeout = 8_000
+    c.readTimeout = 100_000
+    return c
+  }
+
+  private fun check(c: HttpURLConnection) {
+    val code = c.responseCode
+    if (code == 401) throw BridgeException("Wrong token")
+    if (code == 429) throw BridgeException("Too many turns, wait a minute")
+    if (code !in 200..299) throw BridgeException("Bridge said $code")
+  }
+
+  suspend fun cast(): CastInfo = withContext(Dispatchers.IO) {
+    val c = open("/v1/cast")
+    try {
+      check(c)
+      Wire.cast(c.inputStream.bufferedReader().readText())
+    } finally {
+      c.disconnect()
+    }
+  }
+
+  /** Sends what was heard; calls [onEvent] for each line as it arrives (route first, then reply). */
+  suspend fun turn(text: String, onEvent: suspend (TurnEvent) -> Unit) = withContext(Dispatchers.IO) {
+    val c = open("/v1/turn")
+    try {
+      c.requestMethod = "POST"
+      c.doOutput = true
+      c.setRequestProperty("Content-Type", "application/json")
+      c.outputStream.use { it.write(JSONObject().put("text", text).toString().toByteArray()) }
+      check(c)
+      c.inputStream.bufferedReader().useLines { lines ->
+        for (line in lines) {
+          val e = Wire.event(line) ?: continue
+          withContext(Dispatchers.Main) { onEvent(e) }
+        }
+      }
+    } finally {
+      c.disconnect()
+    }
+  }
+}

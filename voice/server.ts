@@ -1,0 +1,89 @@
+// Start the voice bridge: bun voice/server.ts
+//
+// Env (all optional):
+//   AOS_VOICE_HOST   address to listen on (default 127.0.0.1; use your LAN or Tailscale IP for the phone)
+//   AOS_VOICE_PORT   default 8787
+//   AOS_VOICE_TOKEN  bearer token; else one is made once and kept in ~/.config/aos/voice-token (0600)
+//   AOS_FLAVOR_DIR   default flavors/ayush next to this folder
+//   AOS_PERSONAL_DIR your own persona files (default ~/.config/aos/personas)
+//   AOS_TZ           default Asia/Kolkata
+//   GEMINI_API_KEY   fast tier uses Gemini Flash; without it, Claude Haiku
+//   AOS_STUB=1       no model calls at all (dry run)
+//   AOS_AGENDA_ENV   path to an env file with AOS_MCP_URL and AOS_MCP_TOKEN: agents with
+//                    read_agenda get today's agenda, read-only (only the `agenda` tool is called)
+
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { loadCast } from '../core/cast'
+import { type AgendaSource, mcpAgenda } from './agenda'
+import { createApp } from './app'
+import { claudeProvider, geminiProvider, stubProvider } from './providers'
+import { fileSpend } from './spend'
+
+const here = dirname(new URL(import.meta.url).pathname)
+const cfg = join(homedir(), '.config', 'aos')
+
+function token(): string {
+  const env = process.env.AOS_VOICE_TOKEN?.trim()
+  if (env) {
+    if (env.length < 24) throw new Error('AOS_VOICE_TOKEN must be at least 24 characters')
+    return env
+  }
+  const file = join(cfg, 'voice-token')
+  if (existsSync(file)) return readFileSync(file, 'utf8').trim()
+  mkdirSync(cfg, { recursive: true, mode: 0o700 })
+  const t = randomBytes(24).toString('base64url')
+  writeFileSync(file, `${t}\n`, { mode: 0o600 })
+  return t
+}
+
+function envFile(path: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/.exec(line)
+    if (m) out[m[1]!] = m[2]!.replace(/^['"]|['"]$/g, '')
+  }
+  return out
+}
+
+const tz = process.env.AOS_TZ || 'Asia/Kolkata'
+const flavorDir = resolve(process.env.AOS_FLAVOR_DIR || join(here, '..', 'flavors', 'ayush'))
+const personalDir = process.env.AOS_PERSONAL_DIR || join(cfg, 'personas')
+const gemini = process.env.GEMINI_API_KEY?.trim()
+const stub = process.env.AOS_STUB === '1'
+
+let agenda: AgendaSource | undefined
+if (process.env.AOS_AGENDA_ENV) {
+  const e = envFile(process.env.AOS_AGENDA_ENV)
+  if (e.AOS_MCP_URL && e.AOS_MCP_TOKEN) agenda = mcpAgenda(e.AOS_MCP_URL, e.AOS_MCP_TOKEN)
+}
+
+const first = loadCast(flavorDir, personalDir) // fail at start on a broken flavor
+const app = createApp({
+  token: token(),
+  loadCast: () => loadCast(flavorDir, personalDir), // read every turn: edit a file, the next turn uses it
+  providers: { claude: claudeProvider, gemini: gemini ? geminiProvider(gemini) : undefined, stub: stubProvider },
+  setup: { gemini: Boolean(gemini), stub },
+  spend: fileSpend(join(homedir(), '.local', 'state', 'aos-voice', 'spend.json'), tz),
+  agenda,
+  timeZone: tz,
+  log: (l) => process.stdout.write(`${new Date().toISOString()} ${l}\n`),
+})
+
+const host = process.env.AOS_VOICE_HOST || '127.0.0.1'
+const port = Number(process.env.AOS_VOICE_PORT || 8787)
+Bun.serve({ hostname: host, port, fetch: app, idleTimeout: 120 })
+
+process.stdout.write(
+  [
+    `aos voice bridge on http://${host}:${port}`,
+    `flavor ${first.flavor.name}: ${first.agents.map((a) => a.name).join(', ')}`,
+    `models: ${stub ? 'stub (no calls)' : gemini ? 'Gemini Flash + Claude' : 'Claude (haiku / sonnet / opus)'}; budget $${first.dailyBudgetUsd}/day`,
+    `agenda: ${agenda ? 'read-only from aos' : 'off'}`,
+    `personal persona files: ${personalDir}`,
+    `token: ${join(cfg, 'voice-token')} (or AOS_VOICE_TOKEN)`,
+    ...first.warnings.map((w) => `warning: ${w}`),
+  ].join('\n') + '\n',
+)

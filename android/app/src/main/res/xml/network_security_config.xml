@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The bridge runs on your own PC over the LAN, Tailscale or WARP, usually plain http.
+     Milestone 1 allows cleartext; put the bridge behind https (or Tailscale) before using it on other networks. -->
+<network-security-config>
+  <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
