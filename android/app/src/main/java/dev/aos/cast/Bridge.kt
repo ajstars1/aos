@@ -247,6 +247,21 @@ class Bridge(private val baseUrl: String, private val token: String) {
     }.getOrNull()
   }
 
+  /** The reply in the agent's designed voice (bridge Gemini TTS); WAV bytes, or null. */
+  suspend fun speak(text: String, agent: String): ByteArray? = withContext(Dispatchers.IO) {
+    val c = open("/v1/speak")
+    try {
+      c.requestMethod = "POST"
+      c.doOutput = true
+      c.readTimeout = 20_000
+      c.setRequestProperty("Content-Type", "application/json")
+      c.outputStream.use { it.write(JSONObject().put("text", text.take(1500)).put("agent", agent).toString().toByteArray()) }
+      if (c.responseCode in 200..299) c.inputStream.use { it.readBytes() } else null
+    } finally {
+      c.disconnect()
+    }
+  }
+
   suspend fun tool(agent: String, name: String, args: JSONObject, session: String? = null, typed: Boolean = true): String = withContext(Dispatchers.IO) {
     val c = open("/v1/tool")
     try {

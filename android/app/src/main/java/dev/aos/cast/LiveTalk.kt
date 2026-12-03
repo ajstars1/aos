@@ -142,7 +142,12 @@ class LiveTalk(
   /** Each finished turn: what was heard, what was said (for the log). */
   private val onTurn: (heard: String, said: String) -> Unit = { _, _ -> },
   private val quietMs: Long = 12_000,
+  /** Designed-voice mode: Live's own audio is dropped and each reply is spoken by this (bridge TTS, WAV bytes). */
+  private val speak: (suspend (String) -> ByteArray?)? = null,
 ) {
+  /** Replies still being turned into speech by [speak]. */
+  private val speaking = java.util.concurrent.atomic.AtomicInteger(0)
+
   private val io = CoroutineScope(Dispatchers.IO)
   private val http = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(20, TimeUnit.SECONDS).build()
   private val done = CompletableDeferred<String>()
@@ -208,7 +213,7 @@ class LiveTalk(
   }.apply { isDaemon = true; name = "aos-live-out" }
 
   /** Friday's voice still coming out of the speaker (frames written but not played yet). */
-  private fun playing(): Boolean = framesWritten - (track.playbackHeadPosition.toLong() and 0xffffffffL) > 0 || outQueue.isNotEmpty()
+  private fun playing(): Boolean = framesWritten - (track.playbackHeadPosition.toLong() and 0xffffffffL) > 0 || outQueue.isNotEmpty() || speaking.get() > 0
 
   /** Echo guard: while she talks and for 0.7 s after, the mic sends silence, so she never hears herself. */
   private fun guarded(): Boolean {
@@ -329,7 +334,7 @@ class LiveTalk(
       framesWritten = (track.playbackHeadPosition.toLong() and 0xffffffffL)
       main.launch { onSpeaking(false) }
     }
-    for (b64 in m.audio) {
+    if (speak == null) for (b64 in m.audio) {
       outQueue.put(Base64.decode(b64, Base64.DEFAULT))
     }
     if (m.heard.isNotEmpty()) {
@@ -376,6 +381,19 @@ class LiveTalk(
         val h = heard.toString().trim()
         val s = said.toString().trim()
         Log.i("aos-live", "turn $turns heard='$h' said='$s'")
+        if (speak != null) {
+          val gen = flushes.get()
+          speaking.incrementAndGet()
+          io.launch {
+            try {
+              val wav = runCatching { speak.invoke(s) }.onFailure { Log.w("aos-live", "speak failed: ${it.message}") }.getOrNull()
+              val pcm = wav?.let { pcmOfWav(it, LiveWire.OUT_RATE) }
+              if (pcm != null && gen == flushes.get()) outQueue.put(pcm)
+            } finally {
+              speaking.decrementAndGet()
+            }
+          }
+        }
         // Report the turn a moment later, with his words as they finally came in (they lag the reply).
         main.launch {
           // His words lag the reply: wait up to 5 s for them before logging "(no words caught)".
@@ -407,4 +425,35 @@ class LiveTalk(
     }
     if (m.goAway) done.complete("Gemini asked to reconnect")
   }
+}
+
+/** 16-bit mono PCM out of a WAV file, resampled (linear) to [rate] when it differs; null if it is not one. */
+internal fun pcmOfWav(wav: ByteArray, rate: Int): ByteArray? {
+  if (wav.size < 44 || String(wav, 0, 4) != "RIFF" || String(wav, 8, 4) != "WAVE") return null
+  val b = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+  var srcRate = rate
+  var channels = 1
+  var at = 12
+  while (at + 8 <= wav.size) {
+    val id = String(wav, at, 4)
+    val len = b.getInt(at + 4)
+    if (id == "fmt ") { channels = b.getShort(at + 10).toInt().coerceAtLeast(1); srcRate = b.getInt(at + 12) }
+    if (id == "data") {
+      val end = if (len < 0 || at + 8 + len > wav.size) wav.size else at + 8 + len
+      val n = (end - at - 8) / (2 * channels)
+      val src = ShortArray(n) { b.getShort(at + 8 + it * 2 * channels) }
+      if (srcRate == rate) return ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN).apply { src.forEach { putShort(it) } }.array()
+      val m = (n.toLong() * rate / srcRate).toInt()
+      val out = ByteBuffer.allocate(m * 2).order(ByteOrder.LITTLE_ENDIAN)
+      for (i in 0 until m) {
+        val x = i.toDouble() * srcRate / rate
+        val j = x.toInt().coerceAtMost(n - 1)
+        val k = (j + 1).coerceAtMost(n - 1)
+        out.putShort((src[j] + (src[k] - src[j]) * (x - j)).toInt().toShort())
+      }
+      return out.array()
+    }
+    at += 8 + len + (len and 1)
+  }
+  return null
 }

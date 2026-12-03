@@ -224,6 +224,20 @@ private fun Talk(
         colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF3A7BD5)),
       )
     }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        Text("Designed voices", color = Fg, fontSize = 14.sp)
+        Text(
+          if (Hub.designedVoice) "On: Friday, Stareha and Igres use your designed voices (a second or two slower)" else "Off: stock live voices, fastest",
+          color = Dim, fontSize = 11.sp,
+        )
+      }
+      Switch(
+        checked = Hub.designedVoice,
+        onCheckedChange = { Hub.setDesigned(it) },
+        colors = SwitchDefaults.colors(checkedTrackColor = Color(0xFF3A7BD5)),
+      )
+    }
     if (Hub.alwaysOn && !canOverlay()) {
       Text(
         "Allow \"Display over other apps\" so Friday can rise from the edges of any screen when you call him",

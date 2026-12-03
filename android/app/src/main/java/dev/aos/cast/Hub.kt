@@ -41,6 +41,8 @@ object Hub {
   @Volatile var foreground = false
   /** True while the wake word service runs */
   var alwaysOn by mutableStateOf(false)
+  /** Replies in the persona's designed voice (bridge TTS, a second or two slower) instead of the stock live voice. */
+  var designedVoice by mutableStateOf(false)
 
   fun init(context: Context) {
     if (app != null) return
@@ -49,8 +51,14 @@ object Hub {
     val prefs = c.getSharedPreferences("aos-cast", Context.MODE_PRIVATE)
     url = prefs.getString("url", "").orEmpty()
     token = prefs.getString("token", "").orEmpty()
+    designedVoice = prefs.getBoolean("designedVoice", false)
     phase = if (configured()) Phase.Idle else Phase.Setup
     mouth = Mouth(c) { main.post { if (phase == Phase.Speaking) idle() } }
+  }
+
+  fun setDesigned(on: Boolean) {
+    designedVoice = on
+    app?.getSharedPreferences("aos-cast", Context.MODE_PRIVATE)?.edit()?.putBoolean("designedVoice", on)?.apply()
   }
 
   fun configured() = url.isNotBlank() && token.isNotBlank()
