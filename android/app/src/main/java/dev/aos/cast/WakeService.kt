@@ -19,6 +19,7 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -179,6 +180,7 @@ class WakeService : Service() {
         full.reset()
         ring.clear()
         var candidate = false
+        var fullSoFar = ""
         var command: String? = null
         while (scope.isActive && command == null) {
           if (forceCommand) {
@@ -194,14 +196,15 @@ class WakeService : Service() {
             if (ring.size > 15) ring.removeFirst()
           }
           val final = spotter.acceptWaveForm(chunk, n)
-          if (candidate) full.acceptWaveForm(chunk, n)
+          if (candidate && full.acceptWaveForm(chunk, n)) fullSoFar += " " + WakeLogic.text(full.result)
           if (!final) {
             val partial = WakeLogic.text(spotter.partialResult, "partial")
             if (!candidate && partial.split(' ').contains(WAKE)) {
               // Feed the full recognizer the last 1.5 s too, so the start of the sentence is kept.
               candidate = true
               full.reset()
-              for (c in ring) full.acceptWaveForm(c, c.size)
+              fullSoFar = ""
+              for (c in ring) if (full.acceptWaveForm(c, c.size)) fullSoFar += " " + WakeLogic.text(full.result)
               ring.clear()
             }
             continue
@@ -212,13 +215,31 @@ class WakeService : Service() {
             if (words == null) continue
             // A short "Friday" can finish before any partial showed it: use the ring buffer.
             full.reset()
-            for (c in ring) full.acceptWaveForm(c, c.size)
+            fullSoFar = ""
+            for (c in ring) if (full.acceptWaveForm(c, c.size)) fullSoFar += " " + WakeLogic.text(full.result)
           }
           candidate = false
           ring.clear()
-          val heard = WakeLogic.text(full.finalResult)
+          if (words == null) { // "[unk] friday": Friday was mid-sentence, not a call
+            full.reset()
+            continue
+          }
+          // The spotter can end its utterance right after "Friday". Keep listening with the
+          // full recognizer until IT hears the sentence end (or 8 s), so "...are you here" is kept.
+          var heard = ""
+          for (i in 0 until 80) {
+            val m = mic.read(buf, 0, buf.size)
+            if (m <= 0) continue
+            if (full.acceptWaveForm(buf, m)) {
+              heard = WakeLogic.text(full.result)
+              break
+            }
+          }
+          if (heard.isBlank()) heard = WakeLogic.text(full.finalResult)
+          heard = (fullSoFar + " " + heard).trim()
+          fullSoFar = ""
           full.reset()
-          if (words == null) continue // "[unk] friday": Friday was mid-sentence, not a call
+          Log.i("aos-wake", "spotter='$spotted' full='$heard' words=$words")
           command = WakeLogic.command(heard, words)
         }
         mic.stop()
