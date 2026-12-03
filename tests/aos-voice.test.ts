@@ -71,3 +71,13 @@ describe('persona Gemini voices', () => {
     expect(() => file('voice_live: voice_abc123\n')).toThrow('preset')
   })
 })
+
+import { phoneDeclarations } from '../voice/phone'
+
+describe('phone control tools', () => {
+  test('only on the phone, only with the phone permission', () => {
+    expect(phoneDeclarations(['chat', 'phone'], 'phone').map((d) => d.name)).toContain('phone_call')
+    expect(phoneDeclarations(['chat', 'phone'], 'pc')).toEqual([])
+    expect(phoneDeclarations(['chat'], 'phone')).toEqual([])
+  })
+})

@@ -1,0 +1,128 @@
+package dev.aos.cast
+
+import android.Manifest
+import android.app.SearchManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.AlarmClock
+import android.provider.ContactsContract
+import android.provider.MediaStore
+import android.view.KeyEvent
+import org.json.JSONObject
+
+/**
+ * The phone_ tools of a Live session, run on the phone itself. A call goes out only when the person
+ * answered yes, out loud, in a turn after the agent asked "calling X, ok?": the model cannot confirm
+ * on its own. Nothing here sends a message or pays.
+ */
+class PhoneControl(private val c: Context, private val talk: () -> LiveTalk?) {
+  private data class Pending(val name: String, val number: String, val turn: Int, val at: Long)
+  private var pending: Pending? = null
+
+  fun handles(name: String) = name.startsWith("phone_")
+
+  fun run(name: String, a: JSONObject): String = when (name) {
+    "phone_call" -> call(a.optString("name"), a.optBoolean("confirm"))
+    "phone_media" -> media(a.optString("action"))
+    "phone_play" -> play(a.optString("query"), a.optString("app", "spotify"))
+    "phone_alarm" -> start(Intent(AlarmClock.ACTION_SET_ALARM)
+      .putExtra(AlarmClock.EXTRA_HOUR, a.optInt("hour")).putExtra(AlarmClock.EXTRA_MINUTES, a.optInt("minute"))
+      .putExtra(AlarmClock.EXTRA_MESSAGE, a.optString("label").ifBlank { "aos" }).putExtra(AlarmClock.EXTRA_SKIP_UI, true),
+      "Alarm set for %02d:%02d.".format(a.optInt("hour"), a.optInt("minute")))
+    "phone_timer" -> start(Intent(AlarmClock.ACTION_SET_TIMER)
+      .putExtra(AlarmClock.EXTRA_LENGTH, a.optInt("seconds")).putExtra(AlarmClock.EXTRA_MESSAGE, a.optString("label").ifBlank { "aos" })
+      .putExtra(AlarmClock.EXTRA_SKIP_UI, true), "Timer running: ${a.optInt("seconds")} seconds.")
+    "phone_open_app" -> openApp(a.optString("name"))
+    "phone_torch" -> torch(a.optBoolean("on"))
+    else -> throw IllegalArgumentException("unknown phone tool")
+  }
+
+  private fun start(i: Intent, ok: String): String {
+    c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    return ok
+  }
+
+  private fun call(name: String, confirm: Boolean): String {
+    val t = talk() ?: return "No conversation."
+    val p = pending
+    if (confirm && p != null && name.isNotBlank()) {
+      if (SystemClock.elapsedRealtime() - p.at > 60_000) { pending = null; return "That was too long ago. Ask him again." }
+      if (t.turnCount <= p.turn) return "Not yet: you have to ask him \"calling ${p.name}, ok?\" and wait for his answer."
+      if (!WakeLogic.saidYes(t.heardNow())) return "He did not clearly say yes. Do not call. Ask again or drop it."
+      if (c.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return "No call permission: tell him to allow calls for aos cast."
+      pending = null
+      c.startActivity(Intent(Intent.ACTION_CALL, Uri.fromParts("tel", p.number, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      t.stop()
+      return "Calling ${p.name}."
+    }
+    if (c.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return "No contacts permission: tell him to allow contacts for aos cast."
+    val hit = findContact(name) ?: return "No contact matches \"$name\". Ask him who he means."
+    pending = Pending(hit.first, hit.second, t.turnCount, SystemClock.elapsedRealtime())
+    return "Found ${hit.first}. Now ask him exactly: \"calling ${hit.first}, ok?\" and call phone_call with confirm true only after he says yes."
+  }
+
+  /** Best contact for a spoken name: exact, then starts with, then contains. Returns name to number. */
+  private fun findContact(spoken: String): Pair<String, String>? {
+    val q = spoken.trim().lowercase()
+    if (q.isEmpty()) return null
+    val all = mutableListOf<Pair<String, String>>()
+    c.contentResolver.query(
+      ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+      arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER),
+      null, null, null,
+    )?.use { cur -> while (cur.moveToNext()) all += (cur.getString(0) ?: "") to (cur.getString(1) ?: "") }
+    val named = all.filter { it.first.isNotBlank() && it.second.isNotBlank() }
+    return named.firstOrNull { it.first.lowercase() == q }
+      ?: named.firstOrNull { it.first.lowercase().startsWith(q) }
+      ?: named.firstOrNull { it.first.lowercase().split(' ').any { w -> w == q } }
+      ?: named.firstOrNull { it.first.lowercase().contains(q) }
+  }
+
+  private fun media(action: String): String {
+    val code = when (action) {
+      "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+      "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+      "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+      "previous" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+      else -> return "Unknown action."
+    }
+    val am = c.getSystemService(AudioManager::class.java)
+    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    return "Done: $action."
+  }
+
+  private fun play(query: String, app: String): String {
+    val pkg = if (app == "ytmusic") "com.google.android.apps.youtube.music" else "com.spotify.music"
+    val i = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(pkg)
+      .putExtra(SearchManager.QUERY, query).putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+    if (i.resolveActivity(c.packageManager) == null) return "${if (pkg.contains("spotify")) "Spotify" else "YouTube Music"} can't take that here."
+    return start(i, "Playing $query.")
+  }
+
+  private fun openApp(name: String): String {
+    val pm = c.packageManager
+    val q = name.trim().lowercase()
+    val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+      .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+    val hit = apps.firstOrNull { it.first.lowercase() == q } ?: apps.firstOrNull { it.first.lowercase().startsWith(q) }
+      ?: apps.firstOrNull { it.first.lowercase().contains(q) } ?: return "No app called $name."
+    val i = pm.getLaunchIntentForPackage(hit.second) ?: return "Can't open ${hit.first}."
+    talk()?.stop()
+    return start(i, "Opened ${hit.first}.")
+  }
+
+  private fun torch(on: Boolean): String {
+    val cm = c.getSystemService(CameraManager::class.java)
+    val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+      ?: return "No flashlight on this phone."
+    cm.setTorchMode(id, on)
+    return if (on) "Torch on." else "Torch off."
+  }
+}

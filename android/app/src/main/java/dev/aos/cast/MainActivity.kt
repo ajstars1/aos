@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
     afterMic = null
   }
   private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+  private val askPhone = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
   private fun withMic(then: () -> Unit) {
     if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) then()
@@ -112,6 +113,9 @@ class MainActivity : ComponentActivity() {
     if (Build.VERSION.SDK_INT >= 33 &&
       checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+    val phone = arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE)
+      .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+    if (phone.isNotEmpty()) askPhone.launch(phone.toTypedArray())
     withMic { vm.setAlwaysOn(true) }
   }
 

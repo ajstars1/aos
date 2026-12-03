@@ -15,6 +15,7 @@ import type { SpendBook } from './spend'
 import { PAGE_HTML } from './page'
 import { type Gemini, liveInstruction } from './gemini'
 import { type AosCall, declarations, runTool } from './aos'
+import { PHONE_WAYS, phoneDeclarations } from './phone'
 import { noLog, type VoiceLog } from './discord-log'
 
 export type Deps = {
@@ -42,7 +43,7 @@ const SpeakBody = z.object({ text: z.string().trim().min(1).max(1500), agent: z.
 const Device = z.string().trim().max(24).regex(/^[\w .-]*$/).optional()
 const LiveBody = z.object({ agent: z.string().max(32).optional(), device: Device })
 const Session = z.string().regex(/^[a-f0-9]{12}$/)
-const LogBody = z.object({ session: Session, kind: z.enum(['heard', 'said', 'end', 'error']), text: z.string().max(1500) })
+const LogBody = z.object({ session: Session, kind: z.enum(['heard', 'said', 'end', 'error', 'tool']), text: z.string().max(1500) })
 const ToolBody = z.object({ agent: z.string().max(32).optional(), name: z.string().max(40), args: z.record(z.string(), z.unknown()).default({}), session: Session.optional() })
 
 function safeEqual(a: string, b: string): boolean {
@@ -112,7 +113,7 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
         }
         const b = LogBody.safeParse(raw)
         if (!b.success) return json(400, { error: 'bad_request' })
-        const icon = { heard: '🗣️', said: '🤖', end: '⏹️', error: '⚠️' }[b.data.kind]
+        const icon = { heard: '🗣️', said: '🤖', end: '⏹️', error: '⚠️', tool: '📱' }[b.data.kind]
         vlog.add(b.data.session, `${icon} ${b.data.text}`)
         return json(200, { ok: true })
       }
@@ -163,12 +164,15 @@ export function createApp(deps: Deps): (req: Request) => Promise<Response> {
           agenda: agent.permissions.includes('read_agenda') && deps.agenda ? await deps.agenda() : undefined,
           nowLine: `The owner's local time (${deps.timeZone}) when this conversation began: ${new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: deps.timeZone }).format(at)}. For the time or date, always count from this; never use UTC or any other zone.`,
         })
-        const tools = deps.aos ? declarations(agent.permissions) : []
-        const s = await deps.gemini.liveToken(liveInstruction(sys, tools.length > 0), agent, at, tools)
+        const aosTools = deps.aos ? declarations(agent.permissions) : []
+        const phone = phoneDeclarations(agent.permissions, b.data.device)
+        const tools = [...aosTools, ...phone]
+        const instruction = liveInstruction(sys, aosTools.length > 0) + (phone.length ? `\n${PHONE_WAYS}` : '')
+        const s = await deps.gemini.liveToken(instruction, agent, at, tools)
         log(`live ${agent.id} ${s.model}`)
         const session = randomBytes(6).toString('hex')
         const clock = new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: deps.timeZone }).format(at)
-        vlog.start(session, `🎙️ **${agent.name}** · ${b.data.device || 'device'} · ${clock} · ${s.model}${tools.length ? ' · aos tools on' : ''}`)
+        vlog.start(session, `🎙️ **${agent.name}** · ${b.data.device || 'device'} · ${clock} · ${s.model}${aosTools.length ? ' · aos tools on' : ''}${phone.length ? ' · phone control on' : ''}`)
         return json(200, { ...s, agent: publicAgent(agent), session })
       }
 

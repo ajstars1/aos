@@ -1,6 +1,8 @@
 package dev.aos.cast
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -30,5 +32,21 @@ class WakeLogicTest {
     assertEquals(true, WakeLogic.addressed("Okay, fry day, plan my week", "friday"))
     assertEquals(false, WakeLogic.addressed("And finally, with only minutes to spare", "friday"))
     assertEquals(false, WakeLogic.addressed("We meet every week on Friday", "friday"))
+  }
+
+  @Test fun wantsOutOnlyForAWholeGoodbye() {
+    assertTrue(WakeLogic.wantsOut("Bye.", "friday"))
+    assertTrue(WakeLogic.wantsOut("okay Friday, cancel", "friday"))
+    assertTrue(WakeLogic.wantsOut("band karo", "friday"))
+    assertFalse(WakeLogic.wantsOut("stop the timer", "friday"))
+    assertFalse(WakeLogic.wantsOut("Friday", "friday"))
+  }
+
+  @Test fun saidYesNeedsAClearYes() {
+    assertTrue(WakeLogic.saidYes("haan kar do"))
+    assertTrue(WakeLogic.saidYes("Yes, call."))
+    assertFalse(WakeLogic.saidYes("no wait"))
+    assertFalse(WakeLogic.saidYes("who is that"))
+    assertFalse(WakeLogic.saidYes(""))
   }
 }

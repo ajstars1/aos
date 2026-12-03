@@ -50,4 +50,24 @@ object WakeLogic {
     if (w.any { it == wake || it == "${wake}s" || it == "$wake's" }) return true
     return wake == "friday" && w.windowed(2).any { (a, b) -> a in setOf("fri", "fry", "fried") && b == "day" }
   }
+
+  private val OUT = setOf("bye", "goodbye", "bye bye", "cancel", "stop", "close", "never mind", "nevermind", "that's all", "thats all",
+    "go away", "shut up", "quiet", "enough", "not now", "bas", "band karo", "chup", "ok bye", "okay bye", "thank you bye", "thanks bye")
+
+  /** True when a whole turn is just "bye" / "cancel" / "stop" (with the wake word or filler around it): close without waiting for the model. */
+  fun wantsOut(transcript: String, wake: String): Boolean {
+    val t = transcript.lowercase().replace(Regex("[^a-z' ]"), " ").split(Regex("\\s+"))
+      .filter { it.isNotEmpty() && it != wake && it !in setOf("hey", "ok", "okay", "please", "now", "just", "bro", "yaar") }
+      .joinToString(" ")
+    return t in OUT
+  }
+
+  private val YES = setOf("yes", "yeah", "yep", "yup", "ya", "haan", "han", "ha", "haa", "ok", "okay", "sure", "call", "karo", "kar", "do", "go", "theek", "thik", "right", "correct")
+  private val NO = setOf("no", "nope", "nahi", "nahin", "na", "mat", "wait", "ruko", "cancel", "stop", "don't", "dont")
+
+  /** A clear spoken yes, with no "no" in it ("haan kar do", "yes call", not "no wait"). */
+  fun saidYes(transcript: String): Boolean {
+    val w = transcript.lowercase().replace(Regex("[^a-z' ]"), " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+    return w.isNotEmpty() && w.none { it in NO } && w.any { it in YES }
+  }
 }

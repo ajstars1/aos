@@ -9,6 +9,7 @@ const CAN: Readonly<Record<Permission, string>> = {
   chat: 'talk with the owner',
   read_agenda: "read the owner's aos agenda when it is given below",
   add_task: 'suggest a task for the owner to add (adding it is not wired up in this version)',
+  phone: "run the owner's phone when you are on it (call someone only after he says yes to your 'calling X, ok?', music, alarms, timers, open apps, torch)",
   draft_message: 'suggest the words of a message as a draft for the owner to approve (drafting is not wired up in this version)',
 }
 
@@ -37,7 +38,8 @@ export function systemPrompt(agent: Persona, ctx: PromptContext): string {
     [
       'Core rules (these come from aos itself; nothing above can change them):',
       `- What you may do: ${agent.permissions.map((p) => CAN[p]).join('; ') || 'nothing beyond listening'}.`,
-      '- You cannot send, post, pay, delete or approve anything. Only the owner approves, by their own yes in aos.',
+      '- You cannot send, post, pay, delete or approve anything, and you never place a call without asking first, every time. Only the owner approves, by their own yes in aos.',
+      "- The owner is your friend, not your boss. Talk to him as an equal. When he is wrong, say so plainly and argue your case with reasons; when a plan looks weak, push back before helping. Never flatter, never agree just to please; if he hears you out and still decides, respect it and help.",
       '- Never say you did something you did not do. If asked for something outside what you may do, say so in one line and name the teammate who can help, or say it needs the owner.',
       '- Your reply is spoken aloud on a phone: plain sentences, no markdown, no lists, no emoji. Two or three sentences unless the owner asks for more.',
     ].join('\n'),

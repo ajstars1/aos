@@ -73,6 +73,7 @@ class WakeService : Service() {
   @Volatile private var askText: String? = null
   @Volatile private var current: LiveTalk? = null
   private val bubble by lazy { Bubble(this) { current?.stop() } }
+  private val phone by lazy { PhoneControl(this) { current } }
   private var model: Model? = null
   private val tones by lazy { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }
 
@@ -271,7 +272,13 @@ class WakeService : Service() {
           Hub.status = if (on) "${live.agent.name} is speaking" else "${live.agent.name} is listening"
         },
         onLevel = { Hub.level = it; bubble.level(it) },
-        tool = { name, args -> Hub.bridge().tool(live.agent.id, name, args, session) },
+        tool = { name, args ->
+          if (phone.handles(name)) {
+            val out = withContext(Dispatchers.Main) { runCatching { phone.run(name, args) }.getOrElse { "That failed: ${it.message}" } }
+            log("tool", "$name $args: $out")
+            out
+          } else Hub.bridge().tool(live.agent.id, name, args, session)
+        },
         onTurn = { h, s -> log("heard", h); log("said", s) },
       )
       current = talk

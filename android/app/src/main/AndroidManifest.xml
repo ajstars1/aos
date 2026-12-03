@@ -9,11 +9,18 @@
   <!-- Lets the wake word bring the screen up from the home screen (Android blocks background
        activity starts otherwise). Granted by the owner in Settings, "Display over other apps". -->
   <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+  <uses-permission android:name="android.permission.READ_CONTACTS" />
+  <uses-permission android:name="android.permission.CALL_PHONE" />
+  <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
   <!-- Android 11+: let the app find the phone's speech recognizer and TTS engine -->
   <queries>
     <intent><action android:name="android.speech.RecognitionService" /></intent>
     <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
+    <intent><action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" /></intent>
+    <intent><action android:name="android.intent.action.SET_ALARM" /></intent>
+    <intent><action android:name="android.intent.action.SET_TIMER" /></intent>
   </queries>
 
   <application

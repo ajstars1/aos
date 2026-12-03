@@ -1,0 +1,55 @@
+// Phone control for a voice on the owner's phone. The bridge only declares these tools in the Live
+// session; the phone runs them itself (contacts, dialer, media keys, clock, launcher, torch), and
+// it alone decides whether a call may go out: a call needs his spoken yes after "calling X, ok?".
+// Nothing here sends a message or pays.
+
+import type { Permission } from '../core/permissions'
+
+type PhoneTool = { name: string; description: string; parameters: Record<string, unknown> }
+
+export const PHONE_TOOLS: readonly PhoneTool[] = [
+  {
+    name: 'phone_call',
+    description:
+      'Call one of his contacts. First call it with just the name: the phone finds the contact and tells you who. Ask him out loud "calling <name>, ok?". Only after he says yes, call it again with confirm true. Never confirm on your own.',
+    parameters: { type: 'object', properties: { name: { type: 'string' }, confirm: { type: 'boolean' } }, required: ['name'] },
+  },
+  {
+    name: 'phone_media',
+    description: 'Control whatever is playing on the phone (any app).',
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: ['play', 'pause', 'next', 'previous'] } }, required: ['action'] },
+  },
+  {
+    name: 'phone_play',
+    description: 'Play a song, artist, album or playlist by search, in Spotify (default) or YouTube Music.',
+    parameters: { type: 'object', properties: { query: { type: 'string' }, app: { type: 'string', enum: ['spotify', 'ytmusic'] } }, required: ['query'] },
+  },
+  {
+    name: 'phone_alarm',
+    description: 'Set an alarm in the clock app (24-hour time, his local time).',
+    parameters: { type: 'object', properties: { hour: { type: 'integer', minimum: 0, maximum: 23 }, minute: { type: 'integer', minimum: 0, maximum: 59 }, label: { type: 'string' } }, required: ['hour', 'minute'] },
+  },
+  {
+    name: 'phone_timer',
+    description: 'Start a countdown timer.',
+    parameters: { type: 'object', properties: { seconds: { type: 'integer', minimum: 1, maximum: 86400 }, label: { type: 'string' } }, required: ['seconds'] },
+  },
+  {
+    name: 'phone_open_app',
+    description: 'Open an app on the phone by its name.',
+    parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+  },
+  {
+    name: 'phone_torch',
+    description: 'Turn the flashlight on or off.',
+    parameters: { type: 'object', properties: { on: { type: 'boolean' } }, required: ['on'] },
+  },
+]
+
+/** Live declarations: only for an agent allowed to run the phone, only in a session on the phone. */
+export function phoneDeclarations(permissions: readonly Permission[], device: string | undefined): Array<Record<string, unknown>> {
+  if (device !== 'phone' || !permissions.includes('phone')) return []
+  return PHONE_TOOLS.map((t) => ({ name: t.name, description: t.description, parametersJsonSchema: t.parameters, behavior: 'NON_BLOCKING' }))
+}
+
+export const PHONE_WAYS = `You are running on his phone and can work it with your phone_ tools. Placing a call always needs his yes first, every single time, even if he just asked. Say what you did in a few words ("done, alarm at 7").`

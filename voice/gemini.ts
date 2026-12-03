@@ -144,7 +144,7 @@ export function gemini(apiKey: string, deps: { generate?: Generate; mint?: Mint 
 // From Lucius ROOM_WAYS / LIVE_WAYS, cut down to talk plus the few aos tools.
 const LIVE_WAYS = `This is a live conversation, out loud, on the owner's phone or computer. Keep each turn short and leave room; the owner can cut in.
 The microphone stays open between questions, so you hear more than what is meant for you. Talk that is not for you (someone else in the room, a phone call, a laugh, a fragment, noise) gets no reply at all. If you cannot tell whether it is for you, stay silent.
-When the owner is done or wants quiet (stop, shut down, quiet, enough, that's all, goodbye, bye, not now, going to sleep, bas, band karo, chup), call ${END_TOOL} at once, after two words at most or none.
+When the owner is done or wants quiet (stop, cancel, never mind, shut down, quiet, enough, that's all, goodbye, bye, not now, going to sleep, bas, band karo, chup), call ${END_TOOL} at once, after two words at most or none.
 The owner speaks English, Hindi and Hinglish (India); understand all three.
 Answer, then stop and wait in silence. Never fill silence: no "standing by", "still here", "waiting" or "checking" unless you are calling a tool at that moment.
 If you ever hear your own words come back (an echo of what you just said), ignore it completely.

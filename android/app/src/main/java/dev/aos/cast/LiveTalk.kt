@@ -154,6 +154,9 @@ class LiveTalk(
   private var heard = StringBuilder()
   private var said = StringBuilder()
   private var turns = 0
+  /** Finished turns so far, and what he has said in the turn under way (for the phone's call check). */
+  val turnCount: Int get() = turns
+  fun heardNow(): String = heard.toString()
   @Volatile private var checked = false // was the first thing heard really for us?
 
   private val track: AudioTrack = AudioTrack.Builder()
@@ -310,6 +313,19 @@ class LiveTalk(
       }
       val h = heard.toString().trim()
       main.launch { onHeard(h) }
+      if (WakeLogic.wantsOut(h, WakeService.WAKE)) {
+        // "bye" / "cancel" / "stop" on its own: close if nothing more comes in 0.7 s, without waiting for the model.
+        val mine = heard
+        main.launch {
+          delay(700)
+          if (heard === mine && mine.toString().trim() == h) {
+            Log.i("aos-live", "closed by '$h'")
+            flushes.incrementAndGet(); outQueue.clear()
+            runCatching { track.pause(); track.flush() }
+            done.complete("closed")
+          }
+        }
+      }
     }
     if (m.said.isNotEmpty()) {
       said.append(m.said)

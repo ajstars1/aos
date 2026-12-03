@@ -70,7 +70,7 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
 
     // 2) The sheet: dots across the bottom, a glass pill on top.
     val sheetH = dp(300f).toInt()
-    val root = FrameLayout(context)
+    val root = SheetRoot(context, dp(72f)) { onTap() }
     val d = DotsView(context, sphere = false).apply { palette = pal; listen = 1f }
     root.addView(d, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     val pad = dp(16f).toInt()
@@ -131,7 +131,9 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
     val slp = WindowManager.LayoutParams(
       WindowManager.LayoutParams.MATCH_PARENT, sheetH,
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-      baseFlags(),
+      // Focusable (so Back reaches it) but not modal: touches outside go to the app and tell us.
+      (baseFlags() and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
+        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
       PixelFormat.TRANSLUCENT,
     ).apply {
       gravity = Gravity.BOTTOM
@@ -221,5 +223,55 @@ class Bubble(private val context: Context, private val onTap: () -> Unit) {
       })
       start()
     }
+  }
+}
+
+/** The sheet's root: closes on Back, a touch outside the sheet, or a downward swipe. */
+private class SheetRoot(context: Context, private val swipe: Float, private val close: () -> Unit) : FrameLayout(context) {
+  private var downY = 0f
+  private var closed = false
+
+  init { isFocusableInTouchMode = true }
+
+  private fun end() {
+    if (closed) return
+    closed = true
+    close()
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    requestFocus()
+  }
+
+  override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+    if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) {
+      if (event.action == android.view.KeyEvent.ACTION_UP) end()
+      return true
+    }
+    return super.dispatchKeyEvent(event)
+  }
+
+  override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+    if (ev.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE) { end(); return true }
+    return super.dispatchTouchEvent(ev)
+  }
+
+  override fun onInterceptTouchEvent(ev: android.view.MotionEvent): Boolean {
+    when (ev.actionMasked) {
+      android.view.MotionEvent.ACTION_DOWN -> downY = ev.rawY
+      android.view.MotionEvent.ACTION_MOVE -> if (ev.rawY - downY > swipe / 3) return true
+    }
+    return false
+  }
+
+  override fun onTouchEvent(ev: android.view.MotionEvent): Boolean {
+    when (ev.actionMasked) {
+      android.view.MotionEvent.ACTION_DOWN -> { downY = ev.rawY; return true }
+      android.view.MotionEvent.ACTION_MOVE -> translationY = (ev.rawY - downY).coerceAtLeast(0f)
+      android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+        if (ev.rawY - downY > swipe) end() else animate().translationY(0f).setDuration(180).start()
+    }
+    return true
   }
 }
